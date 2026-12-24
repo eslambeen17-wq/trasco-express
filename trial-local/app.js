@@ -342,27 +342,7 @@ function renderLoginScreen() {
           <button type="submit" id="btn-login-submit" class="btn btn-primary w-full">${t('login')}</button>
         </form>
 
-        <div class="demo-box">
-          <div class="text-xs fw-700 text-muted">${tr('دخول تجريبي سريع بضغطة واحدة (كلمة المرور: 123):', 'Quick one-tap Demo Login (password: 123):')}</div>
-          <div class="demo-grid">
-            <button type="button" class="demo-btn" id="demo-admin" onclick="quickLogin('admin-1')">
-              <strong>👑 ${tr('الإدارة (Admin)', 'Admin Supervisor')}</strong>
-              <span>admin@trasco.eg</span>
-            </button>
-            <button type="button" class="demo-btn" id="demo-client" onclick="quickLogin('client-1')">
-              <strong>📦 ${tr('عميل (سارة)', 'Client (Sara)')}</strong>
-              <span>sara@demo.eg</span>
-            </button>
-            <button type="button" class="demo-btn" id="demo-courier-ok" onclick="quickLogin('courier-1')">
-              <strong>🛵 ${tr('مندوب معتمد (محمد)', 'Approved Courier')}</strong>
-              <span>mohamed@demo.eg</span>
-            </button>
-            <button type="button" class="demo-btn" id="demo-courier-pend" onclick="quickLogin('courier-2')">
-              <strong>⏳ ${tr('مندوب قيد المراجعة', 'Pending Courier')}</strong>
-              <span>karim@demo.eg</span>
-            </button>
-          </div>
-        </div>
+        
       </section>
     </div>
   `;
