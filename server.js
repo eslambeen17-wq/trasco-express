@@ -176,6 +176,16 @@ db.exec(`
     courier_net REAL NOT NULL,
     date TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS order_photos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    url TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_order_photos_order ON order_photos(order_id, stage, id);
 `);
 
 function nowStamp() {
@@ -297,6 +307,30 @@ function sanitizeUser(u) {
   };
 }
 
+function listOrderPhotos(orderId) {
+  return db.prepare('SELECT id, stage, url, created_at FROM order_photos WHERE order_id = ? ORDER BY id ASC').all(orderId)
+    .map(p => ({ id: Number(p.id), stage: p.stage, url: p.url, createdAt: p.created_at }));
+}
+
+function groupOrderPhotos(rows) {
+  const groups = { pickup: [], delivery: [] };
+  for (const p of rows) { if (groups[p.stage]) groups[p.stage].push(p); }
+  return groups;
+}
+
+function saveStagePhotos(orderId, stage, input) {
+  const raw = Array.isArray(input) ? input : (input ? [input] : []);
+  const saved = [];
+  for (const item of raw.slice(0, 12)) {
+    const url = saveDataUrlImage(item, `${stage}_${orderId}`);
+    if (url) saved.push(url);
+  }
+  const ts = nowStamp();
+  const ins = db.prepare('INSERT INTO order_photos (order_id, stage, url, created_at) VALUES (?, ?, ?, ?)');
+  for (const url of saved) ins.run(orderId, stage, url, ts);
+  return saved;
+}
+
 function mapOrder(o) {
   if (!o) return null;
   const client = db.prepare('SELECT id, name, phone FROM users WHERE id = ?').get(o.client_id);
@@ -328,6 +362,7 @@ function mapOrder(o) {
     status: o.status,
     pickupPhoto: o.pickup_photo || null,
     deliveryPhoto: o.delivery_photo || null,
+    photos: groupOrderPhotos(listOrderPhotos(o.id)),
     createdAt: o.created_at,
     updatedAt: o.updated_at
   };
@@ -604,6 +639,40 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 201, { order: mapOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(id)) });
       }
 
+      // Order proof photos (multi-angle): read all photos or add more for a stage
+      const photoMatch = pathname.match(/^\/api\/orders\/([^/]+)\/photos$/);
+      if (photoMatch) {
+        const photoOrderId = decodeURIComponent(photoMatch[1]);
+        const pOrd = db.prepare('SELECT * FROM orders WHERE id = ?').get(photoOrderId);
+        if (!pOrd) return sendJson(res, 404, { error: 'الطلب غير موجود' });
+        const canSee = me.role === 'admin' || pOrd.client_id === me.id || pOrd.courier_id === me.id;
+        if (!canSee) return sendJson(res, 403, { error: 'غير مسموح بعرض صور هذا الطلب' });
+
+        if (method === 'GET') {
+          const rows = listOrderPhotos(photoOrderId);
+          return sendJson(res, 200, { orderId: photoOrderId, photos: rows, grouped: groupOrderPhotos(rows) });
+        }
+
+        if (method === 'POST') {
+          if (me.role !== 'admin' && pOrd.courier_id !== me.id) {
+            return sendJson(res, 403, { error: 'فقط مندوب الطلب يمكنه إضافة الصور' });
+          }
+          const pb = await readJsonBody(req);
+          const stage = pb.stage === 'pickup' ? 'pickup' : pb.stage === 'delivery' ? 'delivery' : '';
+          if (!stage) return sendJson(res, 400, { error: 'مرحلة غير صالحة' });
+          const added = saveStagePhotos(photoOrderId, stage, pb.photos || pb.photo);
+          if (!added.length) return sendJson(res, 400, { error: 'يرجى إرفاق صورة صالحة' });
+          if (stage === 'pickup' && !pOrd.pickup_photo) {
+            db.prepare('UPDATE orders SET pickup_photo = ?, updated_at = ? WHERE id = ?').run(added[0], nowStamp(), photoOrderId);
+          }
+          if (stage === 'delivery' && !pOrd.delivery_photo) {
+            db.prepare('UPDATE orders SET delivery_photo = ?, updated_at = ? WHERE id = ?').run(added[0], nowStamp(), photoOrderId);
+          }
+          const rows = listOrderPhotos(photoOrderId);
+          return sendJson(res, 200, { orderId: photoOrderId, added, photos: rows, grouped: groupOrderPhotos(rows) });
+        }
+      }
+
       // Dynamic order routes: /api/orders/:id/<action>
       const ordMatch = pathname.match(/^\/api\/orders\/([^/]+)\/([a-z-]+)$/);
       if (ordMatch && method === 'POST') {
@@ -646,9 +715,9 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 403, { error: 'لا يمكن رفع صورة الاستلام في هذه المرحلة' });
           }
           const b = await readJsonBody(req);
-          const photoUrl = saveDataUrlImage(b.photo, `pickup_${orderId}`);
-          if (!photoUrl) return sendJson(res, 400, { error: 'يرجى إرفاق صورة استلام الشحنة' });
-          db.prepare("UPDATE orders SET pickup_photo = ?, status = 'picked_up', updated_at = ? WHERE id = ?").run(photoUrl, nowStamp(), orderId);
+          const saved = saveStagePhotos(orderId, 'pickup', b.photos || b.photo);
+          if (!saved.length) return sendJson(res, 400, { error: 'يرجى إرفاق صورة استلام الشحنة' });
+          db.prepare("UPDATE orders SET pickup_photo = ?, status = 'picked_up', updated_at = ? WHERE id = ?").run(saved[0], nowStamp(), orderId);
           return sendJson(res, 200, { order: mapOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId)) });
         }
 
@@ -665,11 +734,11 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 403, { error: 'لا يمكن تسليم الطلب في هذه المرحلة' });
           }
           const b = await readJsonBody(req);
-          const photoUrl = saveDataUrlImage(b.photo, `delivery_${orderId}`);
-          if (!photoUrl) return sendJson(res, 400, { error: 'يرجى إرفاق صورة إثبات التسليم' });
+          const savedPhotos = saveStagePhotos(orderId, 'delivery', b.photos || b.photo);
+          if (!savedPhotos.length) return sendJson(res, 400, { error: 'يرجى إرفاق صورة إثبات التسليم' });
 
           const ts = nowStamp();
-          const upd = db.prepare("UPDATE orders SET delivery_photo = ?, status = 'delivered', updated_at = ? WHERE id = ? AND status = 'on_the_way'").run(photoUrl, ts, orderId);
+          const upd = db.prepare("UPDATE orders SET delivery_photo = ?, status = 'delivered', updated_at = ? WHERE id = ? AND status = 'on_the_way'").run(savedPhotos[0], ts, orderId);
           if (upd.changes === 0) return sendJson(res, 409, { error: 'تم تسليم الطلب بالفعل' });
 
           db.prepare(`UPDATE users SET wallet_balance = ROUND(wallet_balance + ?, 2), total_earned = ROUND(total_earned + ?, 2), total_commission_paid = ROUND(total_commission_paid + ?, 2), completed_count = completed_count + 1 WHERE id = ?`)

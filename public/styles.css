@@ -942,6 +942,39 @@ textarea.form-control {
   color: var(--navy);
 }
 
+/* Proof photos grouped by stage */
+.proof-groups {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.proof-group {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.55rem 0.6rem;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.proof-group-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--navy);
+}
+
+.proof-count {
+  background: var(--teal-soft);
+  color: #166a7c;
+  border-radius: var(--radius-full);
+  padding: 0.05rem 0.45rem;
+  font-size: 0.7rem;
+  font-weight: 800;
+}
+
 /* Status Banner */
 .alert-banner {
   border-radius: var(--radius-md);

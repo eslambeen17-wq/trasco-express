@@ -436,12 +436,27 @@ function renderTimeline(status) {
   const idx = steps.indexOf(status);
   return `<div class="timeline">${steps.map((s,i)=>`<div class="t-step ${i<idx?'done':i===idx?'active':''}"><div class="t-bar"></div><span class="t-lbl">${t('stepLabels')[i]}</span></div>`).join('')}</div>`;
 }
+function photoUrls(o, stage) {
+  const list = (o.photos && o.photos[stage]) ? o.photos[stage].map(p => p.url).filter(Boolean) : [];
+  const single = stage === 'pickup' ? o.pickupPhoto : o.deliveryPhoto;
+  if (!list.length && single) list.push(single);
+  return list;
+}
 function renderProofStrip(o) {
-  if (!o.pickupPhoto && !o.deliveryPhoto) return '';
-  return `<div class="proof-strip">
-    ${o.pickupPhoto ? `<div class="proof-thumb-card" onclick="viewImageModal('${esc(o.pickupPhoto)}','${esc(tr('صورة الاستلام — ','Pickup — ')+o.id)}')"><img src="${esc(o.pickupPhoto)}" /><span>📷 ${tr('صورة الاستلام','Pickup')}</span></div>` : ''}
-    ${o.deliveryPhoto ? `<div class="proof-thumb-card" onclick="viewImageModal('${esc(o.deliveryPhoto)}','${esc(tr('صورة التسليم — ','Delivery — ')+o.id)}')"><img src="${esc(o.deliveryPhoto)}" /><span>✅ ${tr('صورة التسليم','Delivery')}</span></div>` : ''}
-  </div>`;
+  const groups = [
+    { stage: 'pickup', label: '📷 ' + tr('صور الاستلام', 'Pickup photos') },
+    { stage: 'delivery', label: '✅ ' + tr('صور التسليم', 'Delivery photos') }
+  ];
+  const blocks = groups.map(g => {
+    const urls = photoUrls(o, g.stage);
+    if (!urls.length) return '';
+    return `<div class="proof-group">
+      <div class="proof-group-head">${g.label} <span class="proof-count">${urls.length}</span></div>
+      <div class="proof-strip">${urls.map((u, i) => `<div class="proof-thumb-card" onclick="viewImageModal('${esc(u)}','${esc(g.label + ' — ' + o.id + (urls.length > 1 ? ' #' + (i + 1) : ''))}')"><img src="${esc(u)}" /><span>${tr('صورة', 'Photo')} ${i + 1}</span></div>`).join('')}</div>
+    </div>`;
+  }).join('');
+  if (!blocks) return '';
+  return `<div class="proof-groups">${blocks}</div>`;
 }
 function renderPayBox() {
   if (!settings) return '';
@@ -637,11 +652,11 @@ function renderCourierActive(active) {
   return `<div class="list-stack">${active.map(o => {
     let act = '';
     if (o.status === 'accepted') {
-      act = `<div class="alert-banner alert-warning" style="margin:0;"><div class="text-sm"><strong>1️⃣</strong> ${tr('ارفع صورة استلام الشحنة من العميل','Upload pickup proof photo')}</div><label class="btn btn-primary btn-sm" style="cursor:pointer;">📷 ${tr('تصوير/رفع صورة الاستلام','Upload Pickup Proof')}<input type="file" accept="image/*" capture="environment" class="hidden" onchange="uploadProof('${esc(o.id)}','pickup',this)" /></label></div>`;
+      act = `<div class="alert-banner alert-warning" style="margin:0;"><div class="text-sm"><strong>1️⃣</strong> ${tr('التقط عدة صور للشحنة عند الاستلام (صورة واحدة على الأقل)','Take several pickup photos (at least one)')}</div><label class="btn btn-primary btn-sm" style="cursor:pointer;">📷 ${tr('تصوير / اختيار صور الاستلام','Take / choose pickup photos')}<input type="file" accept="image/*" capture="environment" multiple class="hidden" onchange="uploadStagePhotos('${esc(o.id)}','pickup',this)" /></label></div>`;
     } else if (o.status === 'picked_up') {
-      act = `<div class="flex justify-end"><button class="btn btn-warning btn-sm" onclick="markOnWay('${esc(o.id)}')">🚚 ${tr('تم التحرك — في الطريق للمستلم','Mark On The Way')}</button></div>`;
+      act = `<div class="flex justify-between gap-2 flex-wrap"><label class="btn btn-outline btn-sm" style="cursor:pointer;">➕ ${tr('إضافة صور استلام','Add pickup photos')}<input type="file" accept="image/*" capture="environment" multiple class="hidden" onchange="addStagePhotos('${esc(o.id)}','pickup',this)" /></label><button class="btn btn-warning btn-sm" onclick="markOnWay('${esc(o.id)}')">🚚 ${tr('تم التحرك — في الطريق للمستلم','Mark On The Way')}</button></div>`;
     } else if (o.status === 'on_the_way') {
-      act = `<div class="alert-banner alert-success" style="margin:0;"><div class="text-sm"><strong>🏁</strong> ${tr('ارفع صورة التسليم لإيداع الربح في محفظتك','Upload delivery proof to credit wallet')}</div><label class="btn btn-success btn-sm" style="cursor:pointer;">✅ ${tr('تصوير/رفع صورة التسليم','Upload Delivery Proof')}<input type="file" accept="image/*" capture="environment" class="hidden" onchange="uploadProof('${esc(o.id)}','deliver',this)" /></label></div>`;
+      act = `<div class="alert-banner alert-success" style="margin:0;"><div class="text-sm"><strong>🏁</strong> ${tr('التقط عدة صور عند التسليم لإيداع الربح في محفظتك','Take several delivery photos to credit your wallet')}</div><label class="btn btn-success btn-sm" style="cursor:pointer;">✅ ${tr('تصوير / اختيار صور التسليم','Take / choose delivery photos')}<input type="file" accept="image/*" capture="environment" multiple class="hidden" onchange="uploadStagePhotos('${esc(o.id)}','delivery',this)" /></label></div>`;
     }
     return `<div class="shipment-card">
       <div class="shipment-head"><div class="flex items-center gap-2"><span class="shipment-code">${esc(o.id)}</span><span class="badge badge-${o.status}">${t(o.status)}</span></div><span class="text-sm fw-800" style="color:var(--lime);">${fmtMoney(o.courierShare)}</span></div>
@@ -663,6 +678,32 @@ async function uploadProof(id, stage, input) {
     await api(`/api/orders/${encodeURIComponent(id)}/${stage}`, { method: 'POST', body: JSON.stringify({ photo }) });
     await refreshData();
     showToast(stage === 'pickup' ? tr('تم رفع صورة الاستلام!','Pickup verified!') : tr('تم التسليم وإضافة الربح للمحفظة!','Delivered & credited!'), 'success');
+  } catch (err) { showToast(err.message, 'error'); }
+}
+async function uploadStagePhotos(id, stage, input) {
+  const files = Array.from(input.files || []);
+  if (!files.length) return;
+  try {
+    const photos = [];
+    for (const f of files) photos.push(await readImageAsDataUrl(f));
+    const endpoint = stage === 'pickup' ? 'pickup' : 'deliver';
+    await api(`/api/orders/${encodeURIComponent(id)}/${endpoint}`, { method: 'POST', body: JSON.stringify({ photos }) });
+    await refreshData();
+    const n = photos.length;
+    showToast(stage === 'pickup'
+      ? tr(`تم رفع ${n} صورة استلام!`, `${n} pickup photo(s) uploaded!`)
+      : tr(`تم التسليم بـ ${n} صورة وإضافة الربح للمحفظة!`, `Delivered with ${n} photo(s) & credited!`), 'success');
+  } catch (err) { showToast(err.message, 'error'); }
+}
+async function addStagePhotos(id, stage, input) {
+  const files = Array.from(input.files || []);
+  if (!files.length) return;
+  try {
+    const photos = [];
+    for (const f of files) photos.push(await readImageAsDataUrl(f));
+    await api(`/api/orders/${encodeURIComponent(id)}/photos`, { method: 'POST', body: JSON.stringify({ stage, photos }) });
+    await refreshData();
+    showToast(tr(`تمت إضافة ${photos.length} صورة`, `${photos.length} photo(s) added`), 'success');
   } catch (err) { showToast(err.message, 'error'); }
 }
 async function markOnWay(id) {
