@@ -384,6 +384,26 @@ function mapOrder(o) {
   };
 }
 
+// Couriers see a preview of a trip until they accept it: route area, type, weight and price only.
+function addressArea(address) {
+  const area = String(address || '').split(/[,،]/)[0].trim();
+  return area.length > 30 ? `${area.slice(0, 30).trim()}…` : area;
+}
+
+function redactOrderForCourier(order) {
+  if (!order) return order;
+  return {
+    ...order,
+    clientName: '',
+    clientPhone: '',
+    receiverName: '',
+    receiverPhone: '',
+    notes: '',
+    pickupAddress: addressArea(order.pickupAddress),
+    dropoffAddress: addressArea(order.dropoffAddress)
+  };
+}
+
 function calculatePriceServer(settings, typeId, weightKg, pickupGov, dropoffGov) {
   const type = settings.shipmentTypes[typeId] || DEFAULT_SHIPMENT_TYPES.city_light;
   const w = Math.max(0.5, Number(weightKg) || 1);
@@ -621,7 +641,11 @@ const server = http.createServer(async (req, res) => {
             rows = [];
           }
         }
-        return sendJson(res, 200, { orders: rows.map(mapOrder), rejectedOrderIds, settings: getAllSettings() });
+        const mappedOrders = rows.map(mapOrder);
+        const visibleOrders = me.role === 'courier'
+          ? mappedOrders.map(o => (o && o.status === 'pending' && o.courierId !== me.id) ? redactOrderForCourier(o) : o)
+          : mappedOrders;
+        return sendJson(res, 200, { orders: visibleOrders, rejectedOrderIds, settings: getAllSettings() });
       }
 
       // Client creates shipment order
