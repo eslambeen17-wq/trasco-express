@@ -5,6 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Trasco Express — تراسكو إكسبريس | منصة التوصيل والشحن</title>
   <meta name="description" content="Trasco Express - تراسكو إكسبريس: منصة توصيل وشحن متكاملة متصلة بخادم حقيقي وقاعدة بيانات مشتركة." />
+
+  <!-- Installable app (PWA): Android/Chrome uses the manifest, iOS uses the apple-* tags -->
+  <meta name="theme-color" content="#1b2c4e" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="تراسكو" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
@@ -19,5 +28,13 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="app.js"></script>
+  <script>
+    // Service worker: keeps the app shell cached so the installed app opens offline.
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {});
+      });
+    }
+  </script>
 </body>
 </html>

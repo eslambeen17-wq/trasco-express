@@ -1,0 +1,34 @@
+{
+  "id": "/",
+  "name": "تراسكو إكسبريس - Trasco Express",
+  "short_name": "تراسكو",
+  "description": "تراسكو إكسبريس — منصة التوصيل والشحن | Trasco Express delivery & shipping platform",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#1b2c4e",
+  "background_color": "#1b2c4e",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
