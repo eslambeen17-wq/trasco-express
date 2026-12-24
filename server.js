@@ -399,6 +399,7 @@ function redactOrderForCourier(order) {
     receiverName: '',
     receiverPhone: '',
     notes: '',
+    details: '',
     pickupAddress: addressArea(order.pickupAddress),
     dropoffAddress: addressArea(order.dropoffAddress)
   };
