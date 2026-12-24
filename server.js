@@ -233,7 +233,17 @@ function seedIfEmpty() {
   setSetting('logoUrl', '/assets/logo.jpg');
   setSetting('shipmentTypes', DEFAULT_SHIPMENT_TYPES);
 
-  const adminPass = process.env.ADMIN_PASSWORD || '123';
+  let adminPass = process.env.ADMIN_PASSWORD;
+  if (adminPass) {
+    console.log('[TRASCO] ADMIN_PASSWORD environment variable is set. Using it for the admin account (admin@trasco.eg).');
+  } else {
+    adminPass = crypto.randomBytes(12).toString('base64url');
+    console.log('============================================================');
+    console.log('[TRASCO] ADMIN_PASSWORD is not set. Generated a random admin password:');
+    console.log('[TRASCO] >>> ADMIN PASSWORD (admin@trasco.eg): ' + adminPass);
+    console.log('[TRASCO] Save it now. Set ADMIN_PASSWORD in Railway so it stays the same on future deploys.');
+    console.log('============================================================');
+  }
   const insUser = db.prepare(`
     INSERT INTO users (id, role, name, phone, email, password_hash, city, address, vehicle_type, plate_number, status, rejection_reason, wallet_balance, total_earned, total_commission_paid, completed_count, docs_json, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -248,25 +258,14 @@ function seedIfEmpty() {
   });
 
   insUser.run('admin-1', 'admin', 'أحمد مدير تراسكو', '01000000001', 'admin@trasco.eg', hashPassword(adminPass), 'القاهرة (Cairo)', 'المقر الرئيسي — مدينة نصر', '', '', 'approved', '', 0, 0, 0, 0, '{}', '2026-12-01');
-  insUser.run('client-1', 'client', 'سارة محمد', '01112223344', 'sara@demo.eg', hashPassword('123'), 'القاهرة (Cairo)', 'شارع عباس العقاد، مدينة نصر', '', '', 'approved', '', 0, 0, 0, 0, '{}', '2026-12-10');
-  insUser.run('client-2', 'client', 'شركة النور للإلكترونيات', '01223334455', 'alnour@demo.eg', hashPassword('123'), 'الجيزة (Giza)', 'المهندسين، شارع جامعة الدول', '', '', 'approved', '', 0, 0, 0, 0, '{}', '2026-12-12');
-  insUser.run('courier-1', 'courier', 'محمد علي', '01099887766', 'mohamed@demo.eg', hashPassword('123'), 'القاهرة (Cairo)', '', 'موتوسيكل / Motorcycle', 'ط ر ق 482', 'approved', '', 408, 408, 72, 2, demoDocs, '2026-12-05');
-  insUser.run('courier-2', 'courier', 'كريم حسن', '01554443322', 'karim@demo.eg', hashPassword('123'), 'الجيزة (Giza)', '', 'سيارة / Car', 'س م أ 917', 'pending', '', 0, 0, 0, 0, demoDocs, '2026-12-23');
 
   const insOrder = db.prepare(`
     INSERT INTO orders (id, client_id, courier_id, type, pickup_gov, pickup_address, dropoff_gov, dropoff_address, details, weight, notes, receiver_name, receiver_phone, payment_method, transfer_ref, price, commission_pct, commission_amount, courier_share, status, pickup_photo, delivery_photo, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
-  insOrder.run('TRX-1001', 'client-1', null, 'city_light', 'القاهرة (Cairo)', 'مدينة نصر، الحي السابع، عمارة 14', 'القاهرة (Cairo)', 'مصر الجديدة، ميدان الكوربة، شقة 5', 'ملابس وشنطة هدية', 2, 'الاتصال قبل الوصول بـ 10 دقائق', 'منى خالد', '01066554433', 'vodafone_cash', 'VF-782190', 61, 15, 9.15, 51.85, 'pending', null, null, '2026-12-24 09:15', '2026-12-24 09:15');
-  insOrder.run('TRX-1002', 'client-2', null, 'inter_gov', 'الجيزة (Giza)', 'المهندسين، 28 شارع سوريا', 'الإسكندرية (Alexandria)', 'سموحة، شارع فوزي معاذ، برج السلام', 'كرتونة قطع غيار كمبيوتر', 5, 'احذر قابل للكسر — يفضل تغليف إضافي', 'طارق فتحي', '01288776655', 'instapay', 'IP-554021', 255, 15, 38.25, 216.75, 'pending', null, null, '2026-12-24 10:02', '2026-12-24 10:02');
-  insOrder.run('TRX-1003', 'client-1', 'courier-1', 'outside_city', 'القاهرة (Cairo)', 'المعادي، شارع 9 بجوار المترو', 'الجيزة (Giza)', 'الشيخ زايد، بيفرلي هيلز، فيلا 22', 'مستندات رسمية وملفات شركة', 1, 'التسليم باليد للمستلم فقط', 'عمرو سعيد', '01199887711', 'cash', '', 107, 15, 16.05, 90.95, 'picked_up', '/assets/pickup.jpg', null, '2026-12-24 08:30', '2026-12-24 09:05');
-  insOrder.run('TRX-1004', 'client-2', 'courier-1', 'car_delivery', 'القاهرة (Cairo)', 'التجمع الخامس، مول الداون تاون', 'القاهرة (Cairo)', 'مدينة الشروق، الحي الثالث', 'شاشتين 27 بوصة بالكراتين الأصلية', 8, 'تم الدفع عبر إنستاباي', 'حسام الدين', '01033445566', 'instapay', 'IP-998123', 280, 15, 42, 238, 'delivered', '/assets/pickup.jpg', '/assets/delivery.jpg', '2026-12-23 15:40', '2026-12-23 17:10');
-  insOrder.run('TRX-1005', 'client-1', 'courier-1', 'outside_city', 'القاهرة (Cairo)', 'وسط البلد، ميدان التحرير', 'القليوبية (Qalyubia)', 'العبور، الحي الخامس، عمارة 9', 'مستلزمات مكتبية وكتب', 6, 'الاتصال قبل الوصول', 'ياسر عبد الله', '01522334411', 'vodafone_cash', 'VF-339102', 200, 15, 30, 170, 'delivered', '/assets/pickup.jpg', '/assets/delivery.jpg', '2026-12-22 13:20', '2026-12-22 16:05');
 
   const insTx = db.prepare(`INSERT INTO transactions (id, order_id, courier_id, gross, commission_pct, platform_fee, courier_net, date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-  insTx.run('TX-201', 'TRX-1004', 'courier-1', 280, 15, 42, 238, '2026-12-23 17:10');
-  insTx.run('TX-202', 'TRX-1005', 'courier-1', 200, 15, 30, 170, '2026-12-22 16:05');
 
   console.log('Seeded Trasco Express SQLite database.');
 }
@@ -474,7 +473,7 @@ const server = http.createServer(async (req, res) => {
         if (!identifier || !password) return sendJson(res, 400, { error: 'يرجى إدخال البيانات كاملة' });
         const user = db.prepare('SELECT * FROM users WHERE lower(phone) = ? OR lower(email) = ?').get(identifier, identifier);
         if (!user || !verifyPassword(password, user.password_hash)) {
-          return sendJson(res, 401, { error: 'بيانات الدخول غير صحيحة' });
+          return sendJson(res, 401, { error: 'بيانات الدخول غير صحيحة. تأكد من رقم الموبايل أو البريد الإلكتروني وكلمة المرور / Invalid login. Check your phone or email and password.' });
         }
         const token = signToken({ uid: user.id, role: user.role });
         return sendJson(res, 200, { token, user: sanitizeUser(user), settings: getAllSettings() });
