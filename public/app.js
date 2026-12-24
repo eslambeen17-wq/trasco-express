@@ -665,7 +665,7 @@ function renderCourierAvail(trips, rejCount, pct) {
           <div class="route-line"><span class="dot-to"></span><div><strong>${tr('إلى:','To:')}</strong> ${esc(o.dropoffGov)} — ${esc(o.dropoffAddress)}</div></div>
         </div>
         <div class="flex flex-wrap justify-between gap-2 text-sm text-muted">
-          <span>${esc(o.details)} • ${o.weight} ${tr('كجم','kg')} • ${fmtMoney(o.price)} (${pct}%: ${fmtMoney(fee)})</span>
+          <span>${o.weight} ${tr('كجم','kg')} • ${fmtMoney(o.price)} (${pct}%: ${fmtMoney(fee)})</span>
           <div class="flex gap-2">
             <button class="btn btn-outline btn-sm" onclick="rejectTrip('${esc(o.id)}')">${tr('رفض','Reject')}</button>
             <button class="btn btn-success btn-sm" onclick="acceptTrip('${esc(o.id)}')">✓ ${tr('قبول الرحلة','Accept')}</button>
