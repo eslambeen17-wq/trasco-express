@@ -303,15 +303,6 @@ function renderLoginScreen() {
           <button type="submit" class="btn btn-primary w-full">${t('login')}</button>
         </form>
 
-        <div class="demo-box">
-          <div class="text-xs fw-700 text-muted">${tr('حسابات افتراضية جاهزة للتجربة (كلمة المرور: 123):', 'Default accounts (password: 123):')}</div>
-          <div class="demo-grid">
-            <button type="button" class="demo-btn" onclick="quickLogin('admin@trasco.eg','123')"><strong>👑 ${tr('الإدارة (Admin)', 'Admin')}</strong><span>admin@trasco.eg</span></button>
-            <button type="button" class="demo-btn" onclick="quickLogin('sara@demo.eg','123')"><strong>📦 ${tr('عميل (سارة)', 'Client')}</strong><span>sara@demo.eg</span></button>
-            <button type="button" class="demo-btn" onclick="quickLogin('mohamed@demo.eg','123')"><strong>🛵 ${tr('مندوب معتمد', 'Approved Courier')}</strong><span>mohamed@demo.eg</span></button>
-            <button type="button" class="demo-btn" onclick="quickLogin('karim@demo.eg','123')"><strong>⏳ ${tr('مندوب قيد المراجعة', 'Pending Courier')}</strong><span>karim@demo.eg</span></button>
-          </div>
-        </div>
       </section>
     </div>`;
 }
