@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: trasco-express
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: APP_SECRET
+        generateValue: true
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: DATA_DIR
+        value: /app/data
+      - key: UPLOADS_DIR
+        value: /app/uploads
+    # Note: To keep SQLite DB and uploaded photos permanently across redeploys on Render,
+    # upgrade plan to "starter", set UPLOADS_DIR=/app/data/uploads, and uncomment:
+    # disk:
+    #   name: trasco-storage
+    #   mountPath: /app/data
+    #   sizeGB: 1

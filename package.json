@@ -1,0 +1,13 @@
+{
+  "name": "trasco-express",
+  "version": "1.0.0",
+  "description": "Trasco Express — تراسكو إكسبريس: Full-stack delivery & shipping platform (Client, Courier, Admin)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "license": "PRIVATE"
+}

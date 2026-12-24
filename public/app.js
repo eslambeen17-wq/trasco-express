@@ -1,0 +1,909 @@
+// Trasco Express — تراسكو إكسبريس (Production API-Connected Frontend)
+// Connects to real Node.js + SQLite backend (/api/...) so all users/phones share live data!
+
+const TOKEN_KEY = 'trasco_auth_token';
+const LANG_KEY = 'trasco_lang';
+
+const GOVERNORATES = [
+  'القاهرة (Cairo)', 'الجيزة (Giza)', 'الإسكندرية (Alexandria)', 'القليوبية (Qalyubia)',
+  'الشرقية (Sharqia)', 'الدقهلية (Dakahlia)', 'الغربية (Gharbia)', 'المنوفية (Monufia)',
+  'الإسماعيلية (Ismailia)', 'السويس (Suez)', 'بورسعيد (Port Said)', 'الفيوم (Fayoum)',
+  'بني سويف (Beni Suef)', 'المنيا (Minya)', 'أسيوط (Assiut)', 'سوهاج (Sohag)',
+  'الأقصر (Luxor)', 'أسوان (Aswan)'
+];
+
+let lang = localStorage.getItem(LANG_KEY) || 'ar';
+let authToken = localStorage.getItem(TOKEN_KEY) || '';
+let currentUser = null;
+let settings = null;
+let orders = [];
+let rejectedOrderIds = [];
+let walletTx = [];
+let adminData = { users: [], orders: [], transactions: [] };
+
+let currentScreen = 'login';
+let clientTab = 'new';
+let courierTab = 'available';
+let adminTab = 'overview';
+let adminCourierFilter = 'all';
+let adminOrderFilter = 'all';
+let adminOrderSearch = '';
+let newOrderType = 'city_light';
+let newOrderPayMethod = 'vodafone_cash';
+let showRejectedTrips = false;
+let regDocs = { selfie: null, nationalId: null, drivingLicense: null, vehiclePhoto: null, vehicleLicense: null };
+let syncTimer = null;
+
+// ---- i18n ----
+const T = {
+  ar: {
+    brand: 'تراسكو إكسبريس', sub: 'Trasco Express • متصل مباشرة', live: 'متصل مباشر', logout: 'خروج', langBtn: 'EN', cur: 'ج.م',
+    login: 'تسجيل الدخول', regClient: 'تسجيل عميل', regCourier: 'تسجيل مندوب',
+    pending: 'قيد الانتظار', accepted: 'تم القبول', picked_up: 'تم الاستلام', on_the_way: 'في الطريق', delivered: 'تم التسليم', cancelled: 'ملغي',
+    approved: 'معتمد', rejected: 'مرفوض',
+    cash: 'الدفع عند الاستلام', vodafone_cash: 'فودافون كاش / محفظة', instapay: 'إنستاباي (InstaPay)',
+    stepLabels: ['انتظار', 'قبول', 'استلام', 'في الطريق', 'تسليم'],
+    docs: { selfie: 'صورة سيلفي للوجه', nationalId: 'صورة البطاقة الشخصية', drivingLicense: 'صورة رخصة القيادة', vehiclePhoto: 'صورة الموتوسيكل / العربية', vehicleLicense: 'صورة رخصة المركبة' }
+  },
+  en: {
+    brand: 'Trasco Express', sub: 'تراسكو إكسبريس • Live Backend', live: 'Live DB', logout: 'Logout', langBtn: 'عربي', cur: 'EGP',
+    login: 'Login', regClient: 'Register Client', regCourier: 'Register Courier',
+    pending: 'Pending', accepted: 'Accepted', picked_up: 'Picked Up', on_the_way: 'On The Way', delivered: 'Delivered', cancelled: 'Cancelled',
+    approved: 'Approved', rejected: 'Rejected',
+    cash: 'Cash on Delivery', vodafone_cash: 'Vodafone Cash / Wallet', instapay: 'InstaPay',
+    stepLabels: ['Pending', 'Accepted', 'Picked Up', 'On Way', 'Delivered'],
+    docs: { selfie: 'Selfie Photo', nationalId: 'National ID Card', drivingLicense: 'Driving License', vehiclePhoto: 'Vehicle Photo', vehicleLicense: 'Vehicle License' }
+  }
+};
+const t = k => (T[lang] && T[lang][k]) || T.ar[k] || k;
+const tr = (ar, en) => lang === 'ar' ? ar : en;
+const esc = s => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+const fmtMoney = n => `${Number.isInteger(Number(n||0)) ? Number(n||0) : Number(n||0).toFixed(2)} ${t('cur')}`;
+const getTypeInfo = id => (settings?.shipmentTypes && settings.shipmentTypes[id]) || { id, icon: '📦', ar: id, en: id, basePrice: 45, perKg: 8, color: '#2a9cb4' };
+const typeLabel = id => lang === 'ar' ? getTypeInfo(id).ar : getTypeInfo(id).en;
+
+function showToast(msg, kind = 'info') {
+  const root = document.getElementById('toast-root');
+  if (!root) return;
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  root.appendChild(el);
+  setTimeout(() => el.remove(), 3600);
+}
+
+function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(() => showToast(tr('تم النسخ: ', 'Copied: ') + text, 'success')).catch(() => showToast(text));
+  } else {
+    showToast(text);
+  }
+}
+
+function readImageAsDataUrl(file, maxDim = 900, quality = 0.78) {
+  return new Promise((resolve, reject) => {
+    if (!file) return reject(new Error('No file'));
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        let w = img.width, h = img.height;
+        if (w > maxDim || h > maxDim) {
+          if (w > h) { h = Math.round(h * maxDim / w); w = maxDim; }
+          else { w = Math.round(w * maxDim / h); h = maxDim; }
+        }
+        c.width = w; c.height = h;
+        c.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve(c.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => resolve(ev.target.result);
+      img.src = ev.target.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function api(url, opts = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const res = await fetch(url, { ...opts, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && authToken) {
+      authToken = '';
+      localStorage.removeItem(TOKEN_KEY);
+      currentUser = null;
+      currentScreen = 'login';
+      stopSync();
+      render();
+    }
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+function calcPriceLocal(typeId, weightKg, pickupGov, dropoffGov) {
+  const tp = getTypeInfo(typeId);
+  const w = Math.max(0.5, Number(weightKg) || 1);
+  const weightFee = Math.round(w * Number(tp.perKg));
+  const crossGov = (typeId === 'inter_gov' && pickupGov && dropoffGov && pickupGov !== dropoffGov)
+    ? Number(settings?.interGovSurcharge || 0) : 0;
+  const total = Math.round(Number(tp.basePrice) + weightFee + crossGov);
+  return { basePrice: Number(tp.basePrice), weightFee, crossGov, total };
+}
+
+function closeModal() { document.getElementById('modal-root').innerHTML = ''; }
+function openModal({ title, bodyHtml, footerHtml = '', small = false }) {
+  document.getElementById('modal-root').innerHTML = `
+    <div class="modal-backdrop" onclick="if(event.target===this) closeModal()">
+      <div class="modal ${small ? 'modal-sm' : ''}">
+        <div class="modal-header">
+          <h3>${title}</h3>
+          <button type="button" class="modal-close" onclick="closeModal()">×</button>
+        </div>
+        <div class="modal-body">${bodyHtml}</div>
+        ${footerHtml ? `<div class="modal-footer">${footerHtml}</div>` : ''}
+      </div>
+    </div>`;
+}
+function viewImageModal(src, label) {
+  openModal({
+    title: esc(label),
+    bodyHtml: `<div style="text-align:center;"><img src="${esc(src)}" alt="${esc(label)}" style="max-height:68vh;margin:0 auto;border-radius:12px;border:1px solid var(--border);" /></div>`,
+    footerHtml: `<button class="btn btn-primary" onclick="closeModal()">${tr('إغلاق', 'Close')}</button>`
+  });
+}
+
+// ---- Sync / Data Refresh ----
+async function refreshData(silent = false) {
+  try {
+    if (!currentUser) {
+      const cfg = await api('/api/public/config');
+      settings = cfg.settings;
+      if (!silent) render();
+      return;
+    }
+    const me = await api('/api/auth/me');
+    currentUser = me.user;
+    settings = me.settings;
+
+    if (currentUser.role === 'admin') {
+      const data = await api('/api/admin/overview');
+      adminData = { users: data.users, orders: data.orders, transactions: data.transactions };
+      settings = data.settings;
+    } else if (currentUser.role === 'client') {
+      const data = await api('/api/orders');
+      orders = data.orders;
+      settings = data.settings;
+    } else if (currentUser.role === 'courier') {
+      const data = await api('/api/orders');
+      orders = data.orders;
+      rejectedOrderIds = data.rejectedOrderIds || [];
+      settings = data.settings;
+      const w = await api('/api/wallet');
+      currentUser = w.user;
+      walletTx = w.transactions || [];
+    }
+    render();
+  } catch (err) {
+    if (!silent) showToast(err.message, 'error');
+  }
+}
+
+function startSync() {
+  stopSync();
+  syncTimer = setInterval(() => {
+    // Only auto-refresh when user is not typing inside a form input or viewing a modal
+    const modalOpen = document.getElementById('modal-root')?.innerHTML.trim();
+    const activeTag = document.activeElement?.tagName;
+    if (!modalOpen && !['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) && currentUser) {
+      refreshData(true);
+    }
+  }, 6000);
+}
+function stopSync() { if (syncTimer) { clearInterval(syncTimer); syncTimer = null; } }
+
+function toggleLang() {
+  lang = lang === 'ar' ? 'en' : 'ar';
+  localStorage.setItem(LANG_KEY, lang);
+  render();
+}
+
+function goScreen(scr) {
+  currentScreen = scr;
+  render();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function logout() {
+  authToken = '';
+  localStorage.removeItem(TOKEN_KEY);
+  currentUser = null;
+  orders = [];
+  walletTx = [];
+  adminData = { users: [], orders: [], transactions: [] };
+  stopSync();
+  goScreen('login');
+  showToast(tr('تم تسجيل الخروج', 'Logged out'));
+}
+
+// ---- Header ----
+function renderHeader() {
+  const logoSrc = settings?.logoUrl || '/assets/logo.jpg';
+  const roleChip = currentUser
+    ? `<span class="trial-pill" style="background:rgba(42,156,180,0.25);color:#b9f2ff;border-color:rgba(42,156,180,0.45);">${esc(currentUser.role === 'admin' ? tr('الإدارة', 'Admin') : currentUser.role === 'courier' ? tr('مندوب', 'Courier') : tr('عميل', 'Client'))}</span>`
+    : '';
+  document.getElementById('app-header').innerHTML = `
+    <div class="app-header-inner">
+      <div class="brand" style="cursor:pointer;" onclick="${currentUser ? 'refreshData()' : `goScreen('login')`}">
+        <img src="${esc(logoSrc)}" alt="Trasco Express" class="brand-logo" />
+        <div>
+          <div class="brand-title">${t('brand')}</div>
+          <div class="brand-sub">${t('sub')}</div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span class="trial-pill">● ${t('live')}</span>
+        ${roleChip}
+        ${currentUser ? `<button class="hdr-btn" onclick="refreshData();showToast('${esc(tr('تم تحديث البيانات','Refreshed'))}','success')">↻</button>` : ''}
+        <button class="hdr-btn" onclick="toggleLang()">${t('langBtn')}</button>
+        ${currentUser ? `<button class="hdr-btn hdr-btn-danger" onclick="logout()">${t('logout')}</button>` : ''}
+      </div>
+    </div>`;
+}
+
+function renderAuthTabs(active) {
+  return `<div class="auth-tabs">
+    <button type="button" class="auth-tab ${active === 'login' ? 'active' : ''}" onclick="goScreen('login')">${t('login')}</button>
+    <button type="button" class="auth-tab ${active === 'register-client' ? 'active' : ''}" onclick="goScreen('register-client')">${t('regClient')}</button>
+    <button type="button" class="auth-tab ${active === 'register-courier' ? 'active' : ''}" onclick="goScreen('register-courier')">${t('regCourier')}</button>
+  </div>`;
+}
+
+// ---- Login & Registration ----
+function renderLoginScreen() {
+  const logoSrc = settings?.logoUrl || '/assets/logo.jpg';
+  const comm = settings?.commissionPct ?? 15;
+  return `
+    <div class="auth-shell">
+      <section class="auth-hero">
+        <div class="auth-logo-wrap">
+          <img src="${esc(logoSrc)}" alt="Trasco Express" class="auth-logo" />
+          <div>
+            <h1>${t('brand')}</h1>
+            <div class="text-sm" style="color:#8cd7e8;font-weight:700;">Trasco Express Logistics</div>
+          </div>
+        </div>
+        <p>${tr(
+          'النسخة الحقيقية الكاملة متصلة بخادم وقاعدة بيانات SQLite مشتركة — كل طلب ومندوب وصورة محفوظة على الخادم وتظهر لكل المستخدمين مباشرة.',
+          'Real full-stack edition powered by a live server & shared SQLite database — orders, wallets, approvals, and photos sync across all users.'
+        )}</p>
+        <ul class="feature-list">
+          <li><span class="feature-dot" style="background:#2a9cb4;"></span>${tr('4 أنواع شحن: داخل المدينة، خارج المدينة، دليفري عربية، محافظات', '4 types: Light City, Outside, Car Delivery, Inter-Governorate')}</li>
+          <li><span class="feature-dot" style="background:#76b536;"></span>${tr('توثيق كامل للمندوبين بـ 5 صور ومراجعة الإدارة قبل العمل', '5-photo courier verification enforced by the server')}</li>
+          <li><span class="feature-dot" style="background:#df7a38;"></span>${tr('تخزين حقيقي للصور على الخادم (استلام + تسليم + مستندات)', 'Real server-side image storage for IDs & proofs')}</li>
+          <li><span class="feature-dot" style="background:#f5c542;"></span>${tr(`عمولة ديناميكية (${comm}%) + فودافون كاش وإنستاباي`, `Dynamic commission (${comm}%) + Vodafone Cash & InstaPay`)}</li>
+        </ul>
+      </section>
+
+      <section class="auth-card">
+        ${renderAuthTabs('login')}
+        <h2 class="card-title mb-3">${tr('تسجيل الدخول إلى حسابك', 'Sign in to your account')}</h2>
+        <form onsubmit="handleLogin(event)" class="form-grid">
+          <div class="form-group">
+            <label class="form-label">${tr('رقم الموبايل أو البريد الإلكتروني', 'Phone or Email')}</label>
+            <input id="login-id" class="form-control" required placeholder="01000000001 / admin@trasco.eg" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">${tr('كلمة المرور', 'Password')}</label>
+            <input id="login-pass" type="password" class="form-control" required placeholder="••••••" />
+          </div>
+          <button type="submit" class="btn btn-primary w-full">${t('login')}</button>
+        </form>
+
+        <div class="demo-box">
+          <div class="text-xs fw-700 text-muted">${tr('حسابات افتراضية جاهزة للتجربة (كلمة المرور: 123):', 'Default accounts (password: 123):')}</div>
+          <div class="demo-grid">
+            <button type="button" class="demo-btn" onclick="quickLogin('admin@trasco.eg','123')"><strong>👑 ${tr('الإدارة (Admin)', 'Admin')}</strong><span>admin@trasco.eg</span></button>
+            <button type="button" class="demo-btn" onclick="quickLogin('sara@demo.eg','123')"><strong>📦 ${tr('عميل (سارة)', 'Client')}</strong><span>sara@demo.eg</span></button>
+            <button type="button" class="demo-btn" onclick="quickLogin('mohamed@demo.eg','123')"><strong>🛵 ${tr('مندوب معتمد', 'Approved Courier')}</strong><span>mohamed@demo.eg</span></button>
+            <button type="button" class="demo-btn" onclick="quickLogin('karim@demo.eg','123')"><strong>⏳ ${tr('مندوب قيد المراجعة', 'Pending Courier')}</strong><span>karim@demo.eg</span></button>
+          </div>
+        </div>
+      </section>
+    </div>`;
+}
+
+async function quickLogin(identifier, password) {
+  try {
+    const res = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ identifier, password }) });
+    authToken = res.token; localStorage.setItem(TOKEN_KEY, authToken);
+    currentUser = res.user; settings = res.settings;
+    currentScreen = currentUser.role;
+    startSync();
+    await refreshData();
+    showToast(tr('أهلاً بك يا ', 'Welcome, ') + currentUser.name, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function handleLogin(e) {
+  e.preventDefault();
+  const identifier = document.getElementById('login-id').value.trim();
+  const password = document.getElementById('login-pass').value;
+  await quickLogin(identifier, password);
+}
+
+function renderRegisterClientScreen() {
+  return `<div class="auth-card wide">
+    ${renderAuthTabs('register-client')}
+    <h2 class="card-title mb-2">${tr('إنشاء حساب عميل جديد', 'Create New Client Account')}</h2>
+    <form onsubmit="handleRegisterClient(event)" class="form-grid cols-2">
+      <div class="form-group"><label class="form-label">${tr('الاسم الكامل *', 'Full Name *')}</label><input id="rc-name" class="form-control" required /></div>
+      <div class="form-group"><label class="form-label">${tr('رقم الموبايل *', 'Phone *')}</label><input id="rc-phone" class="form-control" required placeholder="01XXXXXXXXX" /></div>
+      <div class="form-group"><label class="form-label">${tr('البريد الإلكتروني', 'Email')}</label><input id="rc-email" type="email" class="form-control" /></div>
+      <div class="form-group"><label class="form-label">${tr('المحافظة', 'Governorate')}</label><select id="rc-city" class="form-control">${GOVERNORATES.map(g=>`<option value="${esc(g)}">${esc(g)}</option>`).join('')}</select></div>
+      <div class="form-group" style="grid-column:1/-1;"><label class="form-label">${tr('العنوان الافتراضي', 'Default Address')}</label><input id="rc-addr" class="form-control" /></div>
+      <div class="form-group" style="grid-column:1/-1;"><label class="form-label">${tr('كلمة المرور *', 'Password *')}</label><input id="rc-pass" type="password" class="form-control" required minlength="3" /></div>
+      <div style="grid-column:1/-1;"><button type="submit" class="btn btn-primary w-full">${tr('إنشاء حساب العميل', 'Create Client Account')}</button></div>
+    </form>
+  </div>`;
+}
+
+async function handleRegisterClient(e) {
+  e.preventDefault();
+  try {
+    const res = await api('/api/auth/register-client', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: document.getElementById('rc-name').value.trim(),
+        phone: document.getElementById('rc-phone').value.trim(),
+        email: document.getElementById('rc-email').value.trim(),
+        city: document.getElementById('rc-city').value,
+        address: document.getElementById('rc-addr').value.trim(),
+        password: document.getElementById('rc-pass').value
+      })
+    });
+    authToken = res.token; localStorage.setItem(TOKEN_KEY, authToken);
+    currentUser = res.user; settings = res.settings; currentScreen = 'client';
+    startSync(); await refreshData();
+    showToast(tr('تم تسجيل حساب العميل بنجاح!', 'Client registered!'), 'success');
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+function renderRegisterCourierScreen() {
+  const keys = ['selfie', 'nationalId', 'drivingLicense', 'vehiclePhoto', 'vehicleLicense'];
+  return `<div class="auth-card wide">
+    ${renderAuthTabs('register-courier')}
+    <h2 class="card-title mb-2">${tr('تسجيل مندوب (كابتن) جديد', 'Register as Courier')}</h2>
+    <div class="alert-banner alert-warning"><div class="text-sm"><strong>⚠️ ${tr('توثيق إلزامي:', 'Verification Required:')}</strong> ${tr('يجب رفع الـ 5 صور المطلوبة. تُحفظ الصور على الخادم ويظل حسابك "قيد المراجعة" حتى تعتمدك الإدارة.', 'Upload all 5 required photos. Account stays Pending Approval until Admin approves you.')}</div></div>
+    <form onsubmit="handleRegisterCourier(event)" class="form-grid cols-2">
+      <div class="form-group"><label class="form-label">${tr('الاسم الكامل *', 'Full Name *')}</label><input id="rk-name" class="form-control" required /></div>
+      <div class="form-group"><label class="form-label">${tr('رقم الموبايل *', 'Phone *')}</label><input id="rk-phone" class="form-control" required /></div>
+      <div class="form-group"><label class="form-label">${tr('البريد الإلكتروني', 'Email')}</label><input id="rk-email" type="email" class="form-control" /></div>
+      <div class="form-group"><label class="form-label">${tr('المحافظة', 'Governorate')}</label><select id="rk-city" class="form-control">${GOVERNORATES.map(g=>`<option value="${esc(g)}">${esc(g)}</option>`).join('')}</select></div>
+      <div class="form-group"><label class="form-label">${tr('نوع المركبة', 'Vehicle')}</label><select id="rk-vehicle" class="form-control"><option value="موتوسيكل / Motorcycle">${tr('موتوسيكل', 'Motorcycle')}</option><option value="سيارة / Car">${tr('سيارة', 'Car')}</option><option value="فان / Van">${tr('فان', 'Van')}</option></select></div>
+      <div class="form-group"><label class="form-label">${tr('رقم اللوحة *', 'Plate Number *')}</label><input id="rk-plate" class="form-control" required /></div>
+      <div class="form-group" style="grid-column:1/-1;"><label class="form-label">${tr('كلمة المرور *', 'Password *')}</label><input id="rk-pass" type="password" class="form-control" required minlength="3" /></div>
+      <div style="grid-column:1/-1;">
+        <strong class="text-sm" style="color:var(--navy);">📸 ${tr('صور التوثيق المطلوبة (5 صور إلزامية)', 'Required Verification Photos (5 mandatory)')}</strong>
+        <div class="upload-grid mt-2">
+          ${keys.map(k => `
+            <div class="upload-box ${regDocs[k] ? 'has-file' : ''}">
+              <div class="upload-box-head"><span class="upload-title">${t('docs')[k]} *</span><span class="badge ${regDocs[k] ? 'badge-approved' : 'badge-pending'}">${regDocs[k] ? tr('تم', 'OK') : tr('مطلوب', 'Req')}</span></div>
+              ${regDocs[k] ? `<img src="${esc(regDocs[k])}" class="upload-preview" />` : ''}
+              <label class="upload-trigger">📷 ${regDocs[k] ? tr('تغيير الصورة', 'Change') : tr('رفع / تصوير', 'Upload / Camera')}<input type="file" accept="image/*" capture="environment" class="hidden" onchange="onCourierDocSelected('${k}',this)" /></label>
+            </div>`).join('')}
+        </div>
+      </div>
+      <div style="grid-column:1/-1;"><button type="submit" class="btn btn-success w-full">${tr('إرسال الطلب لمراجعة الإدارة', 'Submit for Review')}</button></div>
+    </form>
+  </div>`;
+}
+
+async function onCourierDocSelected(k, input) {
+  if (!input.files?.[0]) return;
+  regDocs[k] = await readImageAsDataUrl(input.files[0]);
+  render();
+  showToast(tr('تم إرفاق: ', 'Attached: ') + t('docs')[k], 'success');
+}
+
+async function handleRegisterCourier(e) {
+  e.preventDefault();
+  if (Object.values(regDocs).some(v => !v)) {
+    return showToast(tr('يرجى رفع جميع صور التوثيق الـ 5', 'Please upload all 5 verification photos'), 'warning');
+  }
+  try {
+    const res = await api('/api/auth/register-courier', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: document.getElementById('rk-name').value.trim(),
+        phone: document.getElementById('rk-phone').value.trim(),
+        email: document.getElementById('rk-email').value.trim(),
+        city: document.getElementById('rk-city').value,
+        vehicleType: document.getElementById('rk-vehicle').value,
+        plateNumber: document.getElementById('rk-plate').value.trim(),
+        password: document.getElementById('rk-pass').value,
+        docs: regDocs
+      })
+    });
+    regDocs = { selfie: null, nationalId: null, drivingLicense: null, vehiclePhoto: null, vehicleLicense: null };
+    authToken = res.token; localStorage.setItem(TOKEN_KEY, authToken);
+    currentUser = res.user; settings = res.settings; currentScreen = 'courier';
+    startSync(); await refreshData();
+    showToast(tr('تم إرسال طلبك! في انتظار موافقة الإدارة.', 'Submitted! Pending Admin approval.'), 'success');
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+// ---- Reusable Components ----
+function renderTimeline(status) {
+  if (status === 'cancelled') return `<div class="badge badge-cancelled" style="justify-content:center;padding:0.4rem;">✖ ${tr('ملغي', 'Cancelled')}</div>`;
+  const steps = ['pending', 'accepted', 'picked_up', 'on_the_way', 'delivered'];
+  const idx = steps.indexOf(status);
+  return `<div class="timeline">${steps.map((s,i)=>`<div class="t-step ${i<idx?'done':i===idx?'active':''}"><div class="t-bar"></div><span class="t-lbl">${t('stepLabels')[i]}</span></div>`).join('')}</div>`;
+}
+function renderProofStrip(o) {
+  if (!o.pickupPhoto && !o.deliveryPhoto) return '';
+  return `<div class="proof-strip">
+    ${o.pickupPhoto ? `<div class="proof-thumb-card" onclick="viewImageModal('${esc(o.pickupPhoto)}','${esc(tr('صورة الاستلام — ','Pickup — ')+o.id)}')"><img src="${esc(o.pickupPhoto)}" /><span>📷 ${tr('صورة الاستلام','Pickup')}</span></div>` : ''}
+    ${o.deliveryPhoto ? `<div class="proof-thumb-card" onclick="viewImageModal('${esc(o.deliveryPhoto)}','${esc(tr('صورة التسليم — ','Delivery — ')+o.id)}')"><img src="${esc(o.deliveryPhoto)}" /><span>✅ ${tr('صورة التسليم','Delivery')}</span></div>` : ''}
+  </div>`;
+}
+function renderPayBox() {
+  if (!settings) return '';
+  return `<div class="pay-box">
+    <div class="text-xs fw-700" style="color:var(--navy);">💳 ${tr('بيانات التحويل الرسمية المعتمدة من الإدارة:', 'Official Transfer Details:')}</div>
+    <div class="pay-row"><div><div class="text-xs text-muted fw-600">${tr('فودافون كاش / محفظة', 'Vodafone Cash / Wallet')}</div><div class="pay-num">${esc(settings.vodafoneCash)}</div></div><button type="button" class="btn btn-outline btn-sm" onclick="copyText('${esc(settings.vodafoneCash)}')">${tr('نسخ','Copy')}</button></div>
+    <div class="pay-row"><div><div class="text-xs text-muted fw-600">InstaPay</div><div class="pay-num">${esc(settings.instapay)}</div></div><button type="button" class="btn btn-outline btn-sm" onclick="copyText('${esc(settings.instapay)}')">${tr('نسخ','Copy')}</button></div>
+    <div class="text-xs text-muted">${tr('باسم:', 'Holder:')} <strong>${esc(settings.walletHolder)}</strong></div>
+  </div>`;
+}
+
+// ---- Client Dashboard ----
+function renderClientDashboard() {
+  const active = orders.filter(o => !['delivered', 'cancelled'].includes(o.status)).length;
+  const done = orders.filter(o => o.status === 'delivered').length;
+  const totalSpent = orders.filter(o => o.status !== 'cancelled').reduce((a,b) => a + b.price, 0);
+  return `
+    <div class="kpi-grid">
+      <div class="kpi-card"><span class="kpi-label">${tr('إجمالي طلباتي','My Orders')}</span><span class="kpi-value">${orders.length}</span><span class="kpi-sub">${esc(currentUser.name)}</span></div>
+      <div class="kpi-card teal"><span class="kpi-label">${tr('نشطة','Active')}</span><span class="kpi-value">${active}</span><span class="kpi-sub">${tr('قيد التنفيذ','In progress')}</span></div>
+      <div class="kpi-card lime"><span class="kpi-label">${tr('تم تسليمها','Delivered')}</span><span class="kpi-value">${done}</span><span class="kpi-sub">${tr('موثقة بالصور','Verified')}</span></div>
+      <div class="kpi-card orange"><span class="kpi-label">${tr('إجمالي القيمة','Total')}</span><span class="kpi-value">${fmtMoney(totalSpent)}</span><span class="kpi-sub">${tr('كل الشحنات','All orders')}</span></div>
+    </div>
+    <div class="nav-tabs">
+      <button class="nav-tab ${clientTab==='new'?'active':''}" onclick="clientTab='new';render();">➕ ${tr('طلب شحنة جديدة','New Shipment')}</button>
+      <button class="nav-tab ${clientTab==='orders'?'active':''}" onclick="clientTab='orders';render();">📦 ${tr('شحناتي','My Shipments')} <span class="count-badge" style="background:var(--teal);">${orders.length}</span></button>
+      <button class="nav-tab ${clientTab==='payments'?'active':''}" onclick="clientTab='payments';render();">💳 ${tr('بيانات التحويل','Payments')}</button>
+    </div>
+    ${clientTab==='new'?renderClientNewOrderForm():clientTab==='orders'?renderClientOrders():`<div class="card">${renderPayBox()}</div>`}
+  `;
+}
+
+function renderClientNewOrderForm() {
+  const types = Object.values(settings?.shipmentTypes || {});
+  const pg0 = currentUser.city || GOVERNORATES[0];
+  const calc = calcPriceLocal(newOrderType, 2, pg0, pg0);
+  return `<div class="card">
+    <div class="card-header"><h3 class="card-title">${tr('إنشاء طلب شحنة جديدة','Create Shipment Order')}</h3><span class="badge badge-approved">${tr('تسعير فوري من الخادم','Server-verified pricing')}</span></div>
+    <form onsubmit="handleCreateOrder(event)" class="form-grid">
+      <div class="type-grid">
+        ${types.map(tp=>`<button type="button" class="type-card ${newOrderType===tp.id?'selected':''}" onclick="newOrderType='${tp.id}';render();"><span class="type-icon">${tp.icon}</span><span class="type-name">${lang==='ar'?esc(tp.ar):esc(tp.en)}</span><span class="type-price">${fmtMoney(tp.basePrice)}</span><span class="text-xs text-muted">+${fmtMoney(tp.perKg)}/${tr('كجم','kg')}</span></button>`).join('')}
+      </div>
+      <div class="form-grid cols-2">
+        <div class="form-group"><label class="form-label">${tr('محافظة الاستلام','Pickup Gov')}</label><select id="no-pgov" class="form-control" onchange="updateLivePrice()">${GOVERNORATES.map(g=>`<option value="${esc(g)}" ${g===pg0?'selected':''}>${esc(g)}</option>`).join('')}</select></div>
+        <div class="form-group"><label class="form-label">${tr('عنوان الاستلام *','Pickup Address *')}</label><input id="no-paddr" class="form-control" required value="${esc(currentUser.address||'')}" /></div>
+        <div class="form-group"><label class="form-label">${tr('محافظة التسليم','Drop-off Gov')}</label><select id="no-dgov" class="form-control" onchange="updateLivePrice()">${GOVERNORATES.map(g=>`<option value="${esc(g)}" ${g===pg0?'selected':''}>${esc(g)}</option>`).join('')}</select></div>
+        <div class="form-group"><label class="form-label">${tr('عنوان التسليم *','Drop-off Address *')}</label><input id="no-daddr" class="form-control" required /></div>
+        <div class="form-group"><label class="form-label">${tr('اسم المستلم *','Receiver Name *')}</label><input id="no-rname" class="form-control" required /></div>
+        <div class="form-group"><label class="form-label">${tr('هاتف المستلم *','Receiver Phone *')}</label><input id="no-rphone" class="form-control" required placeholder="01XXXXXXXXX" /></div>
+        <div class="form-group"><label class="form-label">${tr('الوزن (كجم) *','Weight (kg) *')}</label><input id="no-weight" type="number" min="0.5" step="0.5" value="2" class="form-control" required oninput="updateLivePrice()" /></div>
+        <div class="form-group"><label class="form-label">${tr('طريقة الدفع','Payment Method')}</label><select id="no-pay" class="form-control" onchange="newOrderPayMethod=this.value;document.getElementById('pay-wrap').classList.toggle('hidden',this.value==='cash');"><option value="vodafone_cash" ${newOrderPayMethod==='vodafone_cash'?'selected':''}>${t('vodafone_cash')}</option><option value="instapay" ${newOrderPayMethod==='instapay'?'selected':''}>${t('instapay')}</option><option value="cash" ${newOrderPayMethod==='cash'?'selected':''}>${t('cash')}</option></select></div>
+      </div>
+      <div class="form-group"><label class="form-label">${tr('تفاصيل الشحنة *','Shipment Details *')}</label><input id="no-details" class="form-control" required /></div>
+      <div class="form-group"><label class="form-label">${tr('ملاحظات للمندوب','Notes')}</label><textarea id="no-notes" class="form-control"></textarea></div>
+      <div id="pay-wrap" class="${newOrderPayMethod==='cash'?'hidden':''}">${renderPayBox()}<div class="form-group mt-2"><label class="form-label">${tr('رقم مرجع التحويل (اختياري)','Transfer Reference')}</label><input id="no-ref" class="form-control" /></div></div>
+      <div class="price-summary"><div><div class="text-sm fw-700">${tr('السعر التقديري للشحنة','Estimated Price')}</div><div class="text-xs" style="color:rgba(255,255,255,0.78);" id="lp-br">${tr('أساسي:','Base:')} ${fmtMoney(calc.basePrice)} + ${tr('وزن:','Weight:')} ${fmtMoney(calc.weightFee)}</div></div><div class="price-total" id="lp-tot">${fmtMoney(calc.total)}</div></div>
+      <button type="submit" class="btn btn-success w-full" style="padding:0.8rem;">🚀 ${tr('تأكيد وإرسال طلب الشحنة','Submit Shipment Order')}</button>
+    </form>
+  </div>`;
+}
+function updateLivePrice() {
+  const w = document.getElementById('no-weight'); if (!w) return;
+  const c = calcPriceLocal(newOrderType, w.value, document.getElementById('no-pgov')?.value, document.getElementById('no-dgov')?.value);
+  document.getElementById('lp-tot').textContent = fmtMoney(c.total);
+  document.getElementById('lp-br').textContent = `${tr('أساسي:','Base:')} ${fmtMoney(c.basePrice)} + ${tr('وزن:','Weight:')} ${fmtMoney(c.weightFee)}${c.crossGov?` + ${tr('محافظات:','Gov:')} ${fmtMoney(c.crossGov)}`:''}`;
+}
+async function handleCreateOrder(e) {
+  e.preventDefault();
+  try {
+    const res = await api('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        type: newOrderType,
+        pickupGov: document.getElementById('no-pgov').value,
+        pickupAddress: document.getElementById('no-paddr').value.trim(),
+        dropoffGov: document.getElementById('no-dgov').value,
+        dropoffAddress: document.getElementById('no-daddr').value.trim(),
+        receiverName: document.getElementById('no-rname').value.trim(),
+        receiverPhone: document.getElementById('no-rphone').value.trim(),
+        weight: Number(document.getElementById('no-weight').value) || 1,
+        paymentMethod: newOrderPayMethod,
+        transferRef: (document.getElementById('no-ref')?.value || '').trim(),
+        details: document.getElementById('no-details').value.trim(),
+        notes: document.getElementById('no-notes').value.trim()
+      })
+    });
+    clientTab = 'orders';
+    await refreshData();
+    showToast(tr(`تم إنشاء الشحنة ${res.order.id}!`, `Order ${res.order.id} created!`), 'success');
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+function renderClientOrders() {
+  if (!orders.length) return `<div class="empty-state"><div class="emoji">📦</div>${tr('لا توجد شحنات بعد.','No shipments yet.')}</div>`;
+  return `<div class="list-stack">${orders.map(o => `
+    <div class="shipment-card">
+      <div class="shipment-head">
+        <div class="flex items-center gap-2 flex-wrap"><span class="shipment-code">${esc(o.id)}</span><span class="badge" style="background:var(--surface-alt);border:1px solid var(--border);">${getTypeInfo(o.type).icon} ${esc(typeLabel(o.type))}</span></div>
+        <span class="badge badge-${o.status}">${t(o.status)}</span>
+      </div>
+      ${renderTimeline(o.status)}
+      <div class="route-box">
+        <div class="route-line"><span class="dot-from"></span><div><strong>${tr('من:','From:')}</strong> ${esc(o.pickupGov)} — ${esc(o.pickupAddress)}</div></div>
+        <div class="route-line"><span class="dot-to"></span><div><strong>${tr('إلى:','To:')}</strong> ${esc(o.dropoffGov)} — ${esc(o.dropoffAddress)}</div></div>
+      </div>
+      <div class="flex flex-wrap justify-between gap-2 text-sm"><span><strong>${tr('المستلم:','Receiver:')}</strong> ${esc(o.receiverName)} (${esc(o.receiverPhone)})</span><span><strong>${fmtMoney(o.price)}</strong> • ${o.weight} ${tr('كجم','kg')}</span></div>
+      <div class="text-xs text-muted flex flex-wrap justify-between gap-2"><span>💳 ${t(o.paymentMethod)} ${o.transferRef?`(${esc(o.transferRef)})`:''}</span><span>${o.courierName ? `🛵 ${esc(o.courierName)} (${esc(o.courierPhone)})` : tr('في انتظار مندوب معتمد','Waiting for courier')}</span></div>
+      ${renderProofStrip(o)}
+      ${o.status === 'pending' ? `<div class="flex justify-end"><button class="btn btn-danger btn-sm" onclick="cancelOrder('${esc(o.id)}')">${tr('إلغاء الطلب','Cancel')}</button></div>` : ''}
+    </div>`).join('')}</div>`;
+}
+async function cancelOrder(id) {
+  try { await api(`/api/orders/${encodeURIComponent(id)}/cancel`, { method: 'POST' }); await refreshData(); showToast(tr('تم الإلغاء','Cancelled'),'warning'); }
+  catch (err) { showToast(err.message,'error'); }
+}
+
+// ---- Courier Dashboard ----
+function renderCourierDashboard() {
+  if (currentUser.status !== 'approved') {
+    const isRej = currentUser.status === 'rejected';
+    const keys = ['selfie','nationalId','drivingLicense','vehiclePhoto','vehicleLicense'];
+    return `
+      <div class="alert-banner ${isRej?'alert-danger':'alert-warning'}">
+        <div>
+          <h3 style="margin:0 0 0.3rem;">${isRej ? `✖ ${tr('تم رفض طلب التوثيق','Verification Rejected')}` : `⏳ ${tr('حسابك قيد مراجعة الإدارة (Pending Approval)','Account Pending Approval')}`}</h3>
+          <div class="text-sm">${isRej ? esc(currentUser.rejectionReason) : tr('لا يمكنك قبول أي رحلات حتى توافق الإدارة على صورك ومستنداتك.','You cannot accept trips until Admin reviews and approves your documents.')}</div>
+        </div>
+        <span class="badge badge-${currentUser.status}">${t(currentUser.status)}</span>
+      </div>
+      <div class="card"><div class="card-header"><h3 class="card-title">${tr('المستندات المرفوعة','Uploaded Documents')}</h3></div>
+        <div class="doc-grid">${keys.map(k=>`<div class="doc-card">${currentUser.docs?.[k]?`<img src="${esc(currentUser.docs[k])}" onclick="viewImageModal('${esc(currentUser.docs[k])}','${esc(t('docs')[k])}')" />`:''}<div class="doc-card-foot"><span>${t('docs')[k]}</span><span class="badge badge-pending">${isRej?tr('مطلوب تحديث','Update'):tr('قيد الفحص','Reviewing')}</span></div></div>`).join('')}</div>
+      </div>`;
+  }
+
+  const avail = orders.filter(o => o.status === 'pending' && (showRejectedTrips || !rejectedOrderIds.includes(o.id)));
+  const rejCount = orders.filter(o => o.status === 'pending' && rejectedOrderIds.includes(o.id)).length;
+  const active = orders.filter(o => o.courierId === currentUser.id && ['accepted','picked_up','on_the_way'].includes(o.status));
+  const history = orders.filter(o => o.courierId === currentUser.id && ['delivered','cancelled'].includes(o.status));
+  const comm = settings?.commissionPct ?? 15;
+
+  return `
+    <div class="kpi-grid">
+      <div class="kpi-card lime"><span class="kpi-label">${tr('رصيد المحفظة','Wallet Balance')}</span><span class="kpi-value">${fmtMoney(currentUser.walletBalance)}</span><span class="kpi-sub">${tr('صافي أرباحك','Net share')}</span></div>
+      <div class="kpi-card teal"><span class="kpi-label">${tr('رحلات متاحة','Available')}</span><span class="kpi-value">${avail.length}</span><span class="kpi-sub">${tr('جاهزة للقبول','Ready')}</span></div>
+      <div class="kpi-card orange"><span class="kpi-label">${tr('رحلات نشطة','Active')}</span><span class="kpi-value">${active.length}</span><span class="kpi-sub">${tr('قيد التنفيذ','Ongoing')}</span></div>
+      <div class="kpi-card"><span class="kpi-label">${tr('نسبة العمولة','Commission')}</span><span class="kpi-value">${comm}%</span><span class="kpi-sub">${tr('المكتمل:','Done:')} ${currentUser.completedCount||0}</span></div>
+    </div>
+    <div class="nav-tabs">
+      <button class="nav-tab ${courierTab==='available'?'active':''}" onclick="courierTab='available';render();">🛵 ${tr('الرحلات المتاحة','Available')} <span class="count-badge">${avail.length}</span></button>
+      <button class="nav-tab ${courierTab==='active'?'active':''}" onclick="courierTab='active';render();">📍 ${tr('رحلاتي الحالية','Active')} <span class="count-badge" style="background:var(--teal);">${active.length}</span></button>
+      <button class="nav-tab ${courierTab==='wallet'?'active':''}" onclick="courierTab='wallet';render();">💰 ${tr('المحفظة والسجل','Wallet & History')}</button>
+    </div>
+    ${courierTab==='available'?renderCourierAvail(avail,rejCount,comm):courierTab==='active'?renderCourierActive(active):renderCourierWallet(history)}
+  `;
+}
+
+function renderCourierAvail(trips, rejCount, pct) {
+  if (!trips.length) return `<div class="empty-state"><div class="emoji">🛵</div>${tr('لا توجد رحلات متاحة الآن.','No available trips right now.')}</div>`;
+  return `
+    ${rejCount?`<div class="flex justify-end mb-2"><button class="btn btn-outline btn-sm" onclick="showRejectedTrips=!showRejectedTrips;render();">${showRejectedTrips?tr('إخفاء المرفوضة','Hide Rejected'):`${tr('إظهار المرفوضة','Show Rejected')} (${rejCount})`}</button></div>`:''}
+    <div class="list-stack">${trips.map(o => {
+      const fee = Number((o.price*pct/100).toFixed(2)), net = Number((o.price-fee).toFixed(2));
+      return `<div class="shipment-card">
+        <div class="shipment-head">
+          <div class="flex items-center gap-2 flex-wrap"><span class="shipment-code">${esc(o.id)}</span><span class="badge badge-accepted">${getTypeInfo(o.type).icon} ${esc(typeLabel(o.type))}</span></div>
+          <span class="text-sm fw-800" style="color:var(--lime);">${tr('صافي ربحك:','Net:')} ${fmtMoney(net)}</span>
+        </div>
+        <div class="route-box">
+          <div class="route-line"><span class="dot-from"></span><div><strong>${tr('من:','From:')}</strong> ${esc(o.pickupGov)} — ${esc(o.pickupAddress)}</div></div>
+          <div class="route-line"><span class="dot-to"></span><div><strong>${tr('إلى:','To:')}</strong> ${esc(o.dropoffGov)} — ${esc(o.dropoffAddress)}</div></div>
+        </div>
+        <div class="flex flex-wrap justify-between gap-2 text-sm text-muted">
+          <span>${esc(o.details)} • ${o.weight} ${tr('كجم','kg')} • ${fmtMoney(o.price)} (${pct}%: ${fmtMoney(fee)})</span>
+          <div class="flex gap-2">
+            <button class="btn btn-outline btn-sm" onclick="rejectTrip('${esc(o.id)}')">${tr('رفض','Reject')}</button>
+            <button class="btn btn-success btn-sm" onclick="acceptTrip('${esc(o.id)}')">✓ ${tr('قبول الرحلة','Accept')}</button>
+          </div>
+        </div>
+      </div>`;
+    }).join('')}</div>`;
+}
+async function acceptTrip(id) {
+  try { await api(`/api/orders/${encodeURIComponent(id)}/accept`, { method: 'POST' }); courierTab = 'active'; await refreshData(); showToast(tr('تم قبول الرحلة! ارفع صورة الاستلام عند استلام الشحنة.','Trip accepted!'),'success'); }
+  catch (err) { showToast(err.message,'error'); }
+}
+async function rejectTrip(id) {
+  try { await api(`/api/orders/${encodeURIComponent(id)}/reject`, { method: 'POST' }); await refreshData(); showToast(tr('تم تخطي الرحلة','Skipped')); }
+  catch (err) { showToast(err.message,'error'); }
+}
+
+function renderCourierActive(active) {
+  if (!active.length) return `<div class="empty-state"><div class="emoji">📍</div>${tr('لا توجد رحلات نشطة.','No active trips.')}</div>`;
+  return `<div class="list-stack">${active.map(o => {
+    let act = '';
+    if (o.status === 'accepted') {
+      act = `<div class="alert-banner alert-warning" style="margin:0;"><div class="text-sm"><strong>1️⃣</strong> ${tr('ارفع صورة استلام الشحنة من العميل','Upload pickup proof photo')}</div><label class="btn btn-primary btn-sm" style="cursor:pointer;">📷 ${tr('تصوير/رفع صورة الاستلام','Upload Pickup Proof')}<input type="file" accept="image/*" capture="environment" class="hidden" onchange="uploadProof('${esc(o.id)}','pickup',this)" /></label></div>`;
+    } else if (o.status === 'picked_up') {
+      act = `<div class="flex justify-end"><button class="btn btn-warning btn-sm" onclick="markOnWay('${esc(o.id)}')">🚚 ${tr('تم التحرك — في الطريق للمستلم','Mark On The Way')}</button></div>`;
+    } else if (o.status === 'on_the_way') {
+      act = `<div class="alert-banner alert-success" style="margin:0;"><div class="text-sm"><strong>🏁</strong> ${tr('ارفع صورة التسليم لإيداع الربح في محفظتك','Upload delivery proof to credit wallet')}</div><label class="btn btn-success btn-sm" style="cursor:pointer;">✅ ${tr('تصوير/رفع صورة التسليم','Upload Delivery Proof')}<input type="file" accept="image/*" capture="environment" class="hidden" onchange="uploadProof('${esc(o.id)}','deliver',this)" /></label></div>`;
+    }
+    return `<div class="shipment-card">
+      <div class="shipment-head"><div class="flex items-center gap-2"><span class="shipment-code">${esc(o.id)}</span><span class="badge badge-${o.status}">${t(o.status)}</span></div><span class="text-sm fw-800" style="color:var(--lime);">${fmtMoney(o.courierShare)}</span></div>
+      ${renderTimeline(o.status)}
+      <div class="route-box">
+        <div class="route-line"><span class="dot-from"></span><div>${esc(o.pickupGov)} — ${esc(o.pickupAddress)}</div></div>
+        <div class="route-line"><span class="dot-to"></span><div>${esc(o.dropoffGov)} — ${esc(o.dropoffAddress)}</div></div>
+      </div>
+      <div class="text-sm"><strong>${tr('المستلم:','Receiver:')}</strong> ${esc(o.receiverName)} (<a href="tel:${esc(o.receiverPhone)}" style="color:var(--teal);font-weight:700;">${esc(o.receiverPhone)}</a>)</div>
+      ${renderProofStrip(o)}
+      ${act}
+    </div>`;
+  }).join('')}</div>`;
+}
+async function uploadProof(id, stage, input) {
+  if (!input.files?.[0]) return;
+  try {
+    const photo = await readImageAsDataUrl(input.files[0]);
+    await api(`/api/orders/${encodeURIComponent(id)}/${stage}`, { method: 'POST', body: JSON.stringify({ photo }) });
+    await refreshData();
+    showToast(stage === 'pickup' ? tr('تم رفع صورة الاستلام!','Pickup verified!') : tr('تم التسليم وإضافة الربح للمحفظة!','Delivered & credited!'), 'success');
+  } catch (err) { showToast(err.message, 'error'); }
+}
+async function markOnWay(id) {
+  try { await api(`/api/orders/${encodeURIComponent(id)}/on-the-way`, { method: 'POST' }); await refreshData(); showToast(tr('في الطريق للمستلم','On the way'),'success'); }
+  catch (err) { showToast(err.message,'error'); }
+}
+
+function renderCourierWallet(history) {
+  return `<div class="dash-grid cols-2">
+    <div class="card"><div class="card-header"><h3 class="card-title">${tr('ملخص المحفظة','Wallet Summary')}</h3></div>
+      <div class="list-stack" style="gap:0.5rem;">
+        <div class="pay-row"><span>${tr('الرصيد المتاح','Available')}</span><strong style="color:var(--lime);">${fmtMoney(currentUser.walletBalance)}</strong></div>
+        <div class="pay-row"><span>${tr('إجمالي الأرباح','Total Earned')}</span><strong>${fmtMoney(currentUser.totalEarned)}</strong></div>
+        <div class="pay-row"><span>${tr('العمولات المخصومة','Commission')}</span><strong style="color:var(--orange);">${fmtMoney(currentUser.totalCommissionPaid)}</strong></div>
+        <div class="pay-row"><span>${tr('رحلات مكتملة','Completed')}</span><strong>${currentUser.completedCount||0}</strong></div>
+      </div>
+    </div>
+    <div class="card"><div class="card-header"><h3 class="card-title">${tr('آخر المعاملات','Transactions')}</h3></div>
+      ${!walletTx.length?`<div class="text-sm text-muted">${tr('لا توجد معاملات بعد','No transactions')}</div>`:`<div class="list-stack" style="gap:0.5rem;">${walletTx.map(tx=>`<div class="pay-row"><div><div class="fw-700 text-sm">${esc(tx.orderId)}</div><div class="text-xs text-muted">${esc(tx.date)} • ${tx.commissionPct}%</div></div><strong style="color:var(--lime);">+${fmtMoney(tx.courierNet)}</strong></div>`).join('')}</div>`}
+    </div>
+  </div>`;
+}
+
+// ---- Admin Dashboard ----
+function renderAdminDashboard() {
+  const clients = adminData.users.filter(u => u.role === 'client');
+  const couriers = adminData.users.filter(u => u.role === 'courier');
+  const pendC = couriers.filter(u => u.status === 'pending');
+  const deliv = adminData.orders.filter(o => o.status === 'delivered');
+  const active = adminData.orders.filter(o => !['delivered','cancelled'].includes(o.status));
+  const vol = deliv.reduce((a,b) => a + b.price, 0);
+  const earn = adminData.transactions.reduce((a,b) => a + b.platformFee, 0);
+
+  return `
+    <div class="kpi-grid">
+      <div class="kpi-card lime"><span class="kpi-label">${tr('أرباح المنصة (العمولة)','Platform Earnings')}</span><span class="kpi-value">${fmtMoney(earn)}</span><span class="kpi-sub">${settings?.commissionPct||15}%</span></div>
+      <div class="kpi-card teal"><span class="kpi-label">${tr('المبيعات المكتملة','Delivered Volume')}</span><span class="kpi-value">${fmtMoney(vol)}</span><span class="kpi-sub">${deliv.length} ${tr('شحنة','orders')}</span></div>
+      <div class="kpi-card orange"><span class="kpi-label">${tr('مندوبون للمراجعة','Pending Couriers')}</span><span class="kpi-value">${pendC.length}</span><span class="kpi-sub">${tr('الإجمالي:','Total:')} ${couriers.length}</span></div>
+      <div class="kpi-card"><span class="kpi-label">${tr('العملاء / النشطة','Clients / Active')}</span><span class="kpi-value">${clients.length} / ${active.length}</span><span class="kpi-sub">${tr('كل الشحنات:','Orders:')} ${adminData.orders.length}</span></div>
+    </div>
+    <div class="nav-tabs">
+      <button class="nav-tab ${adminTab==='overview'?'active':''}" onclick="adminTab='overview';render();">📊 ${tr('نظرة عامة','Overview')}</button>
+      <button class="nav-tab ${adminTab==='couriers'?'active':''}" onclick="adminTab='couriers';render();">🛵 ${tr('المندوبين والتوثيق','Couriers')} ${pendC.length?`<span class="count-badge">${pendC.length}</span>`:''}</button>
+      <button class="nav-tab ${adminTab==='orders'?'active':''}" onclick="adminTab='orders';render();">📦 ${tr('كل الشحنات','Shipments')}</button>
+      <button class="nav-tab ${adminTab==='clients'?'active':''}" onclick="adminTab='clients';render();">👥 ${tr('العملاء','Clients')}</button>
+      <button class="nav-tab ${adminTab==='settings'?'active':''}" onclick="adminTab='settings';render();">⚙️ ${tr('المالية والإعدادات','Settings')}</button>
+    </div>
+    ${adminTab==='overview'?renderAdmOverview(pendC,active):adminTab==='couriers'?renderAdmCouriers(couriers):adminTab==='orders'?renderAdmOrders():adminTab==='clients'?renderAdmClients(clients):renderAdmSettings()}
+  `;
+}
+
+function renderAdmOverview(pendC, active) {
+  const types = Object.values(settings?.shipmentTypes || {});
+  const maxTotal = Math.max(1, ...types.map(tp => adminData.orders.filter(o => o.type === tp.id && o.status !== 'cancelled').reduce((a,b) => a + b.price, 0)));
+  return `
+    ${pendC.length ? `<div class="alert-banner alert-warning"><div><strong>🔔 ${tr(`يوجد ${pendC.length} مندوب بانتظار المراجعة!`, `${pendC.length} courier(s) awaiting approval!`)}</strong></div><button class="btn btn-warning btn-sm" onclick="adminTab='couriers';adminCourierFilter='pending';render();">${tr('مراجعة الآن','Review Now')}</button></div>` : ''}
+    <div class="dash-grid cols-2">
+      <div class="card"><div class="card-header"><h3 class="card-title">${tr('الإيرادات حسب نوع الشحنة','Revenue by Type')}</h3></div>
+        ${types.map(tp => {
+          const m = adminData.orders.filter(o => o.type === tp.id && o.status !== 'cancelled'), sum = m.reduce((a,b) => a + b.price, 0);
+          return `<div class="bar-row"><div class="bar-meta"><span>${tp.icon} ${lang==='ar'?esc(tp.ar):esc(tp.en)} (${m.length})</span><span>${fmtMoney(sum)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${Math.round(sum/maxTotal*100)}%;background:${tp.color};"></div></div></div>`;
+        }).join('')}
+      </div>
+      <div class="card"><div class="card-header"><h3 class="card-title">${tr('ملخص المالية','Finance Summary')}</h3><button class="btn btn-outline btn-sm" onclick="adminTab='settings';render();">${tr('تعديل','Edit')}</button></div>
+        <div class="list-stack" style="gap:0.5rem;">
+          <div class="pay-row"><span>${tr('نسبة العمولة','Commission %')}</span><strong>${settings?.commissionPct}%</strong></div>
+          <div class="pay-row"><span>${tr('فودافون كاش','Vodafone Cash')}</span><span class="pay-num">${esc(settings?.vodafoneCash)}</span></div>
+          <div class="pay-row"><span>InstaPay</span><span class="pay-num">${esc(settings?.instapay)}</span></div>
+          <div class="pay-row"><span>${tr('الشحنات النشطة','Active')}</span><strong>${active.length}</strong></div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderAdmCouriers(couriers) {
+  const list = adminCourierFilter === 'all' ? couriers : couriers.filter(c => c.status === adminCourierFilter);
+  return `<div class="card">
+    <div class="card-header"><h3 class="card-title">${tr('المندوبين والتوثيق','Couriers')}</h3>
+      <div class="flex gap-1 flex-wrap">${['all','pending','approved','rejected'].map(f=>`<button class="btn btn-sm ${adminCourierFilter===f?'btn-primary':'btn-outline'}" onclick="adminCourierFilter='${f}';render();">${f==='all'?tr('الكل','All'):t(f)}</button>`).join('')}</div>
+    </div>
+    <div class="table-wrap"><table><thead><tr><th>${tr('المندوب','Courier')}</th><th>${tr('المركبة','Vehicle')}</th><th>${tr('المحفظة','Wallet')}</th><th>${tr('الحالة','Status')}</th><th>${tr('مراجعة','Action')}</th></tr></thead><tbody>
+      ${list.map(c=>`<tr><td><div class="flex items-center gap-2">${c.docs?.selfie?`<img src="${esc(c.docs.selfie)}" style="width:36px;height:36px;border-radius:50%;object-fit:cover;"/>`:''}<div><div class="fw-700">${esc(c.name)}</div><div class="text-xs text-muted">${esc(c.phone)}</div></div></div></td><td>${esc(c.vehicleType)}<div class="text-xs text-muted">${esc(c.plateNumber)}</div></td><td class="fw-700" style="color:var(--lime);">${fmtMoney(c.walletBalance)}</td><td><span class="badge badge-${c.status}">${t(c.status)}</span></td><td><button class="btn btn-teal btn-sm" onclick="openCourierReviewModal('${esc(c.id)}')">🔍 ${tr('مراجعة الصور','Review')}</button></td></tr>`).join('')}
+    </tbody></table></div>
+  </div>`;
+}
+
+function openCourierReviewModal(cid) {
+  const c = adminData.users.find(u => u.id === cid); if (!c) return;
+  const keys = ['selfie','nationalId','drivingLicense','vehiclePhoto','vehicleLicense'];
+  openModal({
+    title: `${tr('مراجعة مستندات:','Review Docs:')} ${esc(c.name)}`,
+    bodyHtml: `<div class="doc-grid">${keys.map(k=>`<div class="doc-card">${c.docs?.[k]?`<img src="${esc(c.docs[k])}" onclick="viewImageModal('${esc(c.docs[k])}','${esc(t('docs')[k])}')" />`:''}<div class="doc-card-foot"><span>${t('docs')[k]}</span></div></div>`).join('')}</div>
+      <div class="form-group mt-3"><label class="form-label">${tr('سبب الرفض (إن وجد)','Rejection Reason')}</label><input id="rej-rsn" class="form-control" value="${esc(c.rejectionReason||'')}" /></div>`,
+    footerHtml: `<button class="btn btn-outline" onclick="closeModal()">${tr('إغلاق','Close')}</button><button class="btn btn-danger" onclick="setCourierStatus('${esc(c.id)}','rejected')">✖ ${tr('رفض','Reject')}</button><button class="btn btn-success" onclick="setCourierStatus('${esc(c.id)}','approved')">✓ ${tr('موافقة وتفعيل','Approve')}</button>`
+  });
+}
+async function setCourierStatus(cid, status) {
+  try {
+    const rejectionReason = document.getElementById('rej-rsn')?.value.trim() || '';
+    await api(`/api/admin/couriers/${encodeURIComponent(cid)}/status`, { method: 'POST', body: JSON.stringify({ status, rejectionReason }) });
+    closeModal(); await refreshData();
+    showToast(status === 'approved' ? tr('تم اعتماد وتفعيل المندوب!','Courier approved!') : tr('تم رفض المندوب','Rejected'), status === 'approved' ? 'success' : 'warning');
+  } catch (err) { showToast(err.message,'error'); }
+}
+
+function renderAdmOrders() {
+  const q = adminOrderSearch.trim().toLowerCase();
+  const list = adminData.orders.filter(o => (adminOrderFilter==='all'||o.status===adminOrderFilter) && (!q || `${o.id} ${o.receiverName} ${o.pickupGov} ${o.dropoffGov}`.toLowerCase().includes(q)));
+  return `<div class="card">
+    <div class="filter-row"><input class="form-control" style="max-width:260px;" placeholder="${tr('بحث...','Search...')}" value="${esc(adminOrderSearch)}" oninput="adminOrderSearch=this.value;render();" />
+      <select class="form-control" style="max-width:180px;" onchange="adminOrderFilter=this.value;render();"><option value="all">${tr('كل الحالات','All')}</option>${['pending','accepted','picked_up','on_the_way','delivered','cancelled'].map(s=>`<option value="${s}" ${adminOrderFilter===s?'selected':''}>${t(s)}</option>`).join('')}</select>
+    </div>
+    <div class="table-wrap"><table><thead><tr><th>${tr('الكود','ID')}</th><th>${tr('المسار','Route')}</th><th>${tr('العميل / المندوب','Client / Courier')}</th><th>${tr('السعر / العمولة','Price / Fee')}</th><th>${tr('الحالة','Status')}</th><th>${tr('عرض','View')}</th></tr></thead><tbody>
+      ${list.map(o=>`<tr><td class="fw-800" dir="ltr">${esc(o.id)}</td><td>${getTypeInfo(o.type).icon} ${esc(o.pickupGov)} → ${esc(o.dropoffGov)}</td><td class="text-xs">${esc(o.clientName)} / ${esc(o.courierName||'—')}</td><td><strong>${fmtMoney(o.price)}</strong><div class="text-xs" style="color:var(--lime);">${fmtMoney(o.commissionAmount)} (${o.commissionPct}%)</div></td><td><span class="badge badge-${o.status}">${t(o.status)}</span></td><td><button class="btn btn-outline btn-sm" onclick="openOrdModal('${esc(o.id)}')">${tr('عرض','View')}</button></td></tr>`).join('')}
+    </tbody></table></div>
+  </div>`;
+}
+function openOrdModal(oid) {
+  const o = adminData.orders.find(x => x.id === oid); if (!o) return;
+  const appC = adminData.users.filter(u => u.role === 'courier' && u.status === 'approved');
+  openModal({
+    title: `${tr('تفاصيل الشحنة','Order')} ${esc(o.id)}`,
+    bodyHtml: `${renderTimeline(o.status)}<div class="route-box mt-3"><div>${esc(o.pickupGov)} — ${esc(o.pickupAddress)}</div><div>${esc(o.dropoffGov)} — ${esc(o.dropoffAddress)}</div></div>
+      <div class="text-sm mt-2"><strong>${esc(o.receiverName)}</strong> (${esc(o.receiverPhone)}) • ${fmtMoney(o.price)} • ${t(o.paymentMethod)} ${o.transferRef?`(${esc(o.transferRef)})`:''}</div>
+      <div class="mt-2">${renderProofStrip(o)||`<div class="text-xs text-muted">${tr('لا توجد صور إثبات بعد.','No proofs yet.')}</div>`}</div>
+      <div class="form-grid cols-2 mt-3">
+        <div class="form-group"><label class="form-label">${tr('تعيين مندوب','Assign Courier')}</label><select id="ao-c" class="form-control"><option value="">—</option>${appC.map(c=>`<option value="${esc(c.id)}" ${o.courierId===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
+        <div class="form-group"><label class="form-label">${tr('الحالة','Status')}</label><select id="ao-s" class="form-control">${['pending','accepted','picked_up','on_the_way','delivered','cancelled'].map(s=>`<option value="${s}" ${o.status===s?'selected':''}>${t(s)}</option>`).join('')}</select></div>
+      </div>`,
+    footerHtml: `<button class="btn btn-outline" onclick="closeModal()">${tr('إغلاق','Close')}</button><button class="btn btn-primary" onclick="saveAdmOrd('${esc(o.id)}')">${tr('حفظ','Save')}</button>`
+  });
+}
+async function saveAdmOrd(oid) {
+  try {
+    await api(`/api/admin/orders/${encodeURIComponent(oid)}`, { method: 'PUT', body: JSON.stringify({ courierId: document.getElementById('ao-c').value || null, status: document.getElementById('ao-s').value }) });
+    closeModal(); await refreshData(); showToast(tr('تم تحديث الطلب','Updated'),'success');
+  } catch (err) { showToast(err.message,'error'); }
+}
+
+function renderAdmClients(clients) {
+  return `<div class="card"><div class="card-header"><h3 class="card-title">${tr('العملاء المسجلون','Clients')} (${clients.length})</h3></div>
+    <div class="table-wrap"><table><thead><tr><th>${tr('الاسم','Name')}</th><th>${tr('الهاتف','Phone')}</th><th>${tr('المدينة','City')}</th><th>${tr('الطلبات','Orders')}</th></tr></thead><tbody>
+      ${clients.map(c=>`<tr><td class="fw-700">${esc(c.name)}</td><td>${esc(c.phone)}</td><td>${esc(c.city)}</td><td>${adminData.orders.filter(o=>o.clientId===c.id).length}</td></tr>`).join('')}
+    </tbody></table></div>
+  </div>`;
+}
+
+function renderAdmSettings() {
+  const s = settings;
+  return `<div class="dash-grid cols-2">
+    <div class="card"><div class="card-header"><h3 class="card-title">💰 ${tr('العمولة وحسابات التحويل','Commission & Wallets')}</h3></div>
+      <form onsubmit="saveFinance(event)" class="form-grid">
+        <div class="form-group"><label class="form-label">${tr('نسبة العمولة (%)','Commission %')}</label><input id="set-comm" type="number" min="0" max="60" step="0.5" class="form-control" value="${s.commissionPct}" /></div>
+        <div class="form-group"><label class="form-label">${tr('رقم فودافون كاش / المحفظة','Vodafone Cash')}</label><input id="set-vf" class="form-control" dir="ltr" value="${esc(s.vodafoneCash)}" required /></div>
+        <div class="form-group"><label class="form-label">${tr('حساب إنستاباي (InstaPay)','InstaPay')}</label><input id="set-ip" class="form-control" dir="ltr" value="${esc(s.instapay)}" required /></div>
+        <div class="form-group"><label class="form-label">${tr('اسم صاحب الحساب','Account Holder')}</label><input id="set-holder" class="form-control" value="${esc(s.walletHolder)}" required /></div>
+        <button type="submit" class="btn btn-success w-full">${tr('حفظ على الخادم','Save to Server')}</button>
+      </form>
+      <form onsubmit="changeAdminPass(event)" class="form-grid mt-4" style="border-top:1px solid var(--border);padding-top:0.85rem;">
+        <div class="form-group"><label class="form-label">🔒 ${tr('تغيير كلمة مرور الأدمن','Change Admin Password')}</label><input id="new-admin-pw" type="password" minlength="6" class="form-control" placeholder="${tr('6 أحرف على الأقل','Min 6 chars')}" required /></div>
+        <button type="submit" class="btn btn-primary w-full">${tr('تحديث كلمة المرور','Update Password')}</button>
+      </form>
+    </div>
+
+    <div class="card"><div class="card-header"><h3 class="card-title">🎨 ${tr('شعار الشركة والأسعار','Logo & Rates')}</h3></div>
+      <div class="logo-editor-box mb-3">
+        <img src="${esc(s.logoUrl||'/assets/logo.jpg')}" />
+        <div><div class="fw-700 text-sm mb-2">${tr('شعار Trasco Express','Company Logo')}</div><div class="flex gap-2 flex-wrap"><label class="btn btn-primary btn-sm" style="cursor:pointer;">📤 ${tr('رفع شعار','Upload')}<input type="file" accept="image/*" class="hidden" onchange="uploadLogo(this)" /></label><button type="button" class="btn btn-outline btn-sm" onclick="resetLogo()">${tr('استعادة','Reset')}</button></div></div>
+      </div>
+      <form onsubmit="saveRates(event)" class="form-grid">
+        ${Object.values(s.shipmentTypes).map(tp=>`<div class="pay-row"><span class="text-xs fw-700">${tp.icon} ${lang==='ar'?esc(tp.ar):esc(tp.en)}</span><div class="flex gap-1"><input id="rb-${tp.id}" type="number" class="form-control" style="width:74px;padding:0.3rem;" value="${tp.basePrice}" /><input id="rk-${tp.id}" type="number" class="form-control" style="width:60px;padding:0.3rem;" value="${tp.perKg}" /></div></div>`).join('')}
+        <button type="submit" class="btn btn-teal w-full">${tr('تحديث الأسعار','Update Rates')}</button>
+      </form>
+    </div>
+  </div>`;
+}
+async function saveFinance(e) {
+  e.preventDefault();
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ commissionPct: Number(document.getElementById('set-comm').value), vodafoneCash: document.getElementById('set-vf').value.trim(), instapay: document.getElementById('set-ip').value.trim(), walletHolder: document.getElementById('set-holder').value.trim() }) });
+    await refreshData(); showToast(tr('تم حفظ الإعدادات على الخادم!','Saved to server!'),'success');
+  } catch (err) { showToast(err.message,'error'); }
+}
+async function saveRates(e) {
+  e.preventDefault();
+  const next = JSON.parse(JSON.stringify(settings.shipmentTypes));
+  Object.keys(next).forEach(id => { next[id].basePrice = Number(document.getElementById('rb-'+id).value)||0; next[id].perKg = Number(document.getElementById('rk-'+id).value)||0; });
+  try { await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ shipmentTypes: next }) }); await refreshData(); showToast(tr('تم تحديث الأسعار!','Rates updated!'),'success'); }
+  catch (err) { showToast(err.message,'error'); }
+}
+async function uploadLogo(input) {
+  if (!input.files?.[0]) return;
+  try { const logo = await readImageAsDataUrl(input.files[0], 300, 0.85); await api('/api/admin/logo', { method: 'POST', body: JSON.stringify({ logo }) }); await refreshData(); showToast(tr('تم تغيير الشعار!','Logo updated!'),'success'); }
+  catch (err) { showToast(err.message,'error'); }
+}
+async function resetLogo() {
+  try { await api('/api/admin/logo', { method: 'POST', body: JSON.stringify({ reset: true }) }); await refreshData(); showToast(tr('تمت استعادة الشعار','Logo reset')); }
+  catch (err) { showToast(err.message,'error'); }
+}
+async function changeAdminPass(e) {
+  e.preventDefault();
+  try { await api('/api/admin/password', { method: 'POST', body: JSON.stringify({ newPassword: document.getElementById('new-admin-pw').value }) }); document.getElementById('new-admin-pw').value = ''; showToast(tr('تم تغيير كلمة مرور الإدارة بنجاح!','Admin password updated!'),'success'); }
+  catch (err) { showToast(err.message,'error'); }
+}
+
+function render() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  renderHeader();
+  const m = document.getElementById('app-main');
+  if (currentScreen === 'login') m.innerHTML = renderLoginScreen();
+  else if (currentScreen === 'register-client') m.innerHTML = renderRegisterClientScreen();
+  else if (currentScreen === 'register-courier') m.innerHTML = renderRegisterCourierScreen();
+  else if (currentScreen === 'client') m.innerHTML = renderClientDashboard();
+  else if (currentScreen === 'courier') m.innerHTML = renderCourierDashboard();
+  else if (currentScreen === 'admin') m.innerHTML = renderAdminDashboard();
+  if (currentScreen === 'client' && clientTab === 'new') updateLivePrice();
+}
+
+// Boot
+(async function init() {
+  try {
+    const cfg = await api('/api/public/config');
+    settings = cfg.settings;
+    if (authToken) {
+      const me = await api('/api/auth/me');
+      currentUser = me.user; settings = me.settings;
+      currentScreen = currentUser.role;
+      startSync();
+      await refreshData();
+      return;
+    }
+  } catch (e) {}
+  render();
+})();
