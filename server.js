@@ -156,6 +156,9 @@ db.exec(`
     status TEXT NOT NULL DEFAULT 'pending',
     pickup_photo TEXT,
     delivery_photo TEXT,
+    last_lat REAL,
+    last_lng REAL,
+    location_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -187,6 +190,16 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_order_photos_order ON order_photos(order_id, stage, id);
 `);
+
+function ensureColumn(table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+  if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+// Additive migration for databases created before shipment location existed
+ensureColumn('orders', 'last_lat', 'REAL');
+ensureColumn('orders', 'last_lng', 'REAL');
+ensureColumn('orders', 'location_at', 'TEXT');
 
 function nowStamp() {
   const d = new Date();
@@ -363,6 +376,9 @@ function mapOrder(o) {
     pickupPhoto: o.pickup_photo || null,
     deliveryPhoto: o.delivery_photo || null,
     photos: groupOrderPhotos(listOrderPhotos(o.id)),
+    lastLocation: (o.last_lat != null && o.last_lng != null)
+      ? { lat: Number(o.last_lat), lng: Number(o.last_lng), at: o.location_at || null }
+      : null,
     createdAt: o.created_at,
     updatedAt: o.updated_at
   };
@@ -671,6 +687,26 @@ const server = http.createServer(async (req, res) => {
           const rows = listOrderPhotos(photoOrderId);
           return sendJson(res, 200, { orderId: photoOrderId, added, photos: rows, grouped: groupOrderPhotos(rows) });
         }
+      }
+
+      // Shipment location: courier reports the order's latest known point
+      const locMatch = pathname.match(/^\/api\/orders\/([^/]+)\/location$/);
+      if (locMatch && method === 'POST') {
+        const locOrderId = decodeURIComponent(locMatch[1]);
+        const lOrd = db.prepare('SELECT * FROM orders WHERE id = ?').get(locOrderId);
+        if (!lOrd) return sendJson(res, 404, { error: 'الطلب غير موجود' });
+        if (me.role !== 'admin' && lOrd.courier_id !== me.id) {
+          return sendJson(res, 403, { error: 'فقط مندوب الطلب يمكنه تحديث الموقع' });
+        }
+        const lb = await readJsonBody(req);
+        const lat = Number(lb.lat);
+        const lng = Number(lb.lng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+          return sendJson(res, 400, { error: 'إحداثيات غير صالحة' });
+        }
+        db.prepare('UPDATE orders SET last_lat = ?, last_lng = ?, location_at = ? WHERE id = ?')
+          .run(Number(lat.toFixed(6)), Number(lng.toFixed(6)), nowStamp(), locOrderId);
+        return sendJson(res, 200, { order: mapOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(locOrderId)) });
       }
 
       // Dynamic order routes: /api/orders/:id/<action>

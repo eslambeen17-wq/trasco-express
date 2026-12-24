@@ -975,6 +975,52 @@ textarea.form-control {
   font-weight: 800;
 }
 
+/* Shipment location map */
+.map-card {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.55rem 0.6rem;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.map-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--navy);
+}
+
+.map-box {
+  height: 200px;
+  width: 100%;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  z-index: 0;
+}
+
+.map-box .leaflet-pane,
+.map-box .leaflet-top,
+.map-box .leaflet-bottom {
+  z-index: 1;
+}
+
+.map-link {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--teal);
+  text-decoration: none;
+}
+
+.map-link:hover {
+  text-decoration: underline;
+}
+
 /* Status Banner */
 .alert-banner {
   border-radius: var(--radius-md);

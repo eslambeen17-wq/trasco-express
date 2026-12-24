@@ -105,6 +105,37 @@ function readImageAsDataUrl(file, maxDim = 900, quality = 0.78) {
   });
 }
 
+// ---- Geolocation (courier -> shipment location) ----
+function getPosition() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      return reject(new Error(tr('المتصفح لا يدعم تحديد الموقع', 'This browser does not support location')));
+    }
+    navigator.geolocation.getCurrentPosition(
+      p => resolve({ lat: Number(p.coords.latitude.toFixed(6)), lng: Number(p.coords.longitude.toFixed(6)) }),
+      () => reject(new Error(tr('لم نتمكن من قراءة موقعك. اسمح للمتصفح بالوصول إلى الموقع.', 'Could not read your location. Allow location access in the browser.'))),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 20000 }
+    );
+  });
+}
+
+async function sendOrderLocation(id, silent = false) {
+  try {
+    const pos = await getPosition();
+    await api(`/api/orders/${encodeURIComponent(id)}/location`, { method: 'POST', body: JSON.stringify(pos) });
+    if (!silent) showToast(tr('تم تحديث موقع الشحنة', 'Shipment location updated'), 'success');
+    return true;
+  } catch (err) {
+    if (!silent) showToast(err.message, 'warning');
+    return false;
+  }
+}
+
+async function manualLocate(id) {
+  const ok = await sendOrderLocation(id);
+  if (ok) await refreshData(true);
+}
+
 async function api(url, opts = {}) {
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
@@ -558,6 +589,11 @@ function renderClientOrders() {
         <span class="badge badge-${o.status}">${t(o.status)}</span>
       </div>
       ${renderTimeline(o.status)}
+      ${o.lastLocation ? `<div class="map-card">
+        <div class="map-head"><span>📍 ${tr('آخر موقع معروف للمندوب','Courier last known location')}</span><span class="text-xs text-muted">${esc(o.lastLocation.at || '')}</span></div>
+        <div class="map-box" id="map-${esc(o.id)}"></div>
+        <a class="map-link" href="https://www.openstreetmap.org/?mlat=${o.lastLocation.lat}&mlon=${o.lastLocation.lng}#map=16/${o.lastLocation.lat}/${o.lastLocation.lng}" target="_blank" rel="noopener">${tr('فتح في خريطة أكبر','Open larger map')}</a>
+      </div>` : ''}
       <div class="route-box">
         <div class="route-line"><span class="dot-from"></span><div><strong>${tr('من:','From:')}</strong> ${esc(o.pickupGov)} — ${esc(o.pickupAddress)}</div></div>
         <div class="route-line"><span class="dot-to"></span><div><strong>${tr('إلى:','To:')}</strong> ${esc(o.dropoffGov)} — ${esc(o.dropoffAddress)}</div></div>
@@ -639,7 +675,7 @@ function renderCourierAvail(trips, rejCount, pct) {
     }).join('')}</div>`;
 }
 async function acceptTrip(id) {
-  try { await api(`/api/orders/${encodeURIComponent(id)}/accept`, { method: 'POST' }); courierTab = 'active'; await refreshData(); showToast(tr('تم قبول الرحلة! ارفع صورة الاستلام عند استلام الشحنة.','Trip accepted!'),'success'); }
+  try { await api(`/api/orders/${encodeURIComponent(id)}/accept`, { method: 'POST' }); await sendOrderLocation(id, true); courierTab = 'active'; await refreshData(); showToast(tr('تم قبول الرحلة! ارفع صور الاستلام عند استلام الشحنة.','Trip accepted!'),'success'); }
   catch (err) { showToast(err.message,'error'); }
 }
 async function rejectTrip(id) {
@@ -667,6 +703,10 @@ function renderCourierActive(active) {
       </div>
       <div class="text-sm"><strong>${tr('المستلم:','Receiver:')}</strong> ${esc(o.receiverName)} (<a href="tel:${esc(o.receiverPhone)}" style="color:var(--teal);font-weight:700;">${esc(o.receiverPhone)}</a>)</div>
       ${renderProofStrip(o)}
+      <div class="flex flex-wrap justify-between items-center gap-2 text-xs text-muted">
+        <span>${o.lastLocation ? `📍 ${esc(o.lastLocation.at)}` : tr('لم يُسجَّل موقع بعد','No location recorded yet')}</span>
+        <button class="btn btn-outline btn-sm" onclick="manualLocate('${esc(o.id)}')">📍 ${tr('تحديث موقعي','Update my location')}</button>
+      </div>
       ${act}
     </div>`;
   }).join('')}</div>`;
@@ -688,6 +728,7 @@ async function uploadStagePhotos(id, stage, input) {
     for (const f of files) photos.push(await readImageAsDataUrl(f));
     const endpoint = stage === 'pickup' ? 'pickup' : 'deliver';
     await api(`/api/orders/${encodeURIComponent(id)}/${endpoint}`, { method: 'POST', body: JSON.stringify({ photos }) });
+    await sendOrderLocation(id, true);
     await refreshData();
     const n = photos.length;
     showToast(stage === 'pickup'
@@ -707,7 +748,7 @@ async function addStagePhotos(id, stage, input) {
   } catch (err) { showToast(err.message, 'error'); }
 }
 async function markOnWay(id) {
-  try { await api(`/api/orders/${encodeURIComponent(id)}/on-the-way`, { method: 'POST' }); await refreshData(); showToast(tr('في الطريق للمستلم','On the way'),'success'); }
+  try { await api(`/api/orders/${encodeURIComponent(id)}/on-the-way`, { method: 'POST' }); await sendOrderLocation(id, true); await refreshData(); showToast(tr('في الطريق للمستلم','On the way'),'success'); }
   catch (err) { showToast(err.message,'error'); }
 }
 
@@ -909,6 +950,39 @@ async function changeAdminPass(e) {
   catch (err) { showToast(err.message,'error'); }
 }
 
+// ---- Shipment location map (Leaflet + OpenStreetMap tiles, no API key) ----
+let clientMaps = {};
+function mountClientMaps() {
+  if (typeof L === 'undefined' || !currentUser || currentUser.role !== 'client') return;
+  const seen = {};
+  for (const o of orders) {
+    const box = document.getElementById('map-' + o.id);
+    const loc = o.lastLocation;
+    if (!box || !loc) continue;
+    seen[o.id] = true;
+    const prev = clientMaps[o.id];
+    let center = [loc.lat, loc.lng], zoom = 15;
+    if (prev) {
+      try { const c = prev.map.getCenter(); center = [c.lat, c.lng]; zoom = prev.map.getZoom(); } catch (e) {}
+      try { prev.map.remove(); } catch (e) {}
+    }
+    try {
+      const map = L.map(box, { scrollWheelZoom: false }).setView(center, zoom);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+      }).addTo(map);
+      const marker = L.marker([loc.lat, loc.lng]).addTo(map);
+      marker.bindPopup(tr('آخر موقع للمندوب', 'Courier last location') + (loc.at ? ' — ' + loc.at : ''));
+      clientMaps[o.id] = { map, marker };
+      setTimeout(() => { try { map.invalidateSize(); } catch (e) {} }, 150);
+    } catch (e) {}
+  }
+  for (const key of Object.keys(clientMaps)) {
+    if (!seen[key]) { try { clientMaps[key].map.remove(); } catch (e) {} delete clientMaps[key]; }
+  }
+}
+
 function render() {
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
@@ -921,6 +995,7 @@ function render() {
   else if (currentScreen === 'courier') m.innerHTML = renderCourierDashboard();
   else if (currentScreen === 'admin') m.innerHTML = renderAdminDashboard();
   if (currentScreen === 'client' && clientTab === 'new') updateLivePrice();
+  if (currentScreen === 'client') mountClientMaps();
 }
 
 // Boot
