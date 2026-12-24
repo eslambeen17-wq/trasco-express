@@ -126,6 +126,11 @@ button {
   min-width: 0;
 }
 
+/* Let the brand text block shrink instead of overflowing into the controls */
+.brand > div {
+  min-width: 0;
+}
+
 .brand-logo {
   width: 42px;
   height: 42px;
@@ -189,6 +194,25 @@ button {
 
 .hdr-btn-danger:hover {
   background: rgba(201, 59, 59, 0.38);
+}
+
+/* Narrow phones: brand takes its own row and the header controls wrap below it,
+   so the title never collides with the live status pill or gets clipped. */
+@media (max-width: 479px) {
+  .app-header-inner {
+    flex-wrap: wrap;
+    row-gap: 0.5rem;
+  }
+
+  .brand {
+    flex: 1 1 100%;
+  }
+
+  .header-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
 }
 
 /* Main Container */
