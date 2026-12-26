@@ -1075,6 +1075,8 @@ const server = http.createServer(async (req, res) => {
               current.routingUrl = /^https?:\/\//.test(url) ? url : DEFAULT_PRICING.routingUrl;
             }
             setSetting('pricing', current);
+            // A saved pricing change must show on the very next quote: drop cached routes.
+            routeCache.clear();
           }
           return sendJson(res, 200, { settings: getAllSettings() });
         }
