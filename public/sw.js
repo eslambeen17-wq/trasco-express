@@ -10,7 +10,7 @@
  *
  * Bump CACHE_VERSION on a deploy that must replace the cached shell.
  */
-const CACHE_VERSION = 'trasco-express-v1';
+const CACHE_VERSION = 'trasco-express-v2';
 const SHELL_CACHE = CACHE_VERSION + '-shell';
 const RUNTIME_CACHE = CACHE_VERSION + '-runtime';
 
