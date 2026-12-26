@@ -80,6 +80,20 @@ const DEFAULT_SHIPMENT_TYPES = {
   inter_gov: { id: 'inter_gov', icon: '🚚', ar: 'شحن بين المحافظات', en: 'Between Governorates', basePrice: 130, perKg: 18, maxHint: 'تغطية كل المحافظات', color: '#6ea832' }
 };
 
+// Distance-based pricing (defaults; every number is editable from admin settings)
+const DEFAULT_PRICING = {
+  baseFare: 16,
+  perKm: 7,
+  perMin: 0.5,
+  minFare: 45,
+  heavySurcharge: 15,
+  heavyThresholdKg: 10,
+  platformFlatFee: 8,
+  durationFactor: 1,
+  routingUrl: 'https://router.project-osrm.org/route/v1/driving',
+  roadFactor: 1.35
+};
+
 function makeDemoDocSvg(titleAr, titleEn, accent, lines) {
   const rows = lines.map((l, idx) =>
     `<text x="36" y="${122 + idx * 28}" fill="#1b2c4e" font-size="14" font-family="Arial, sans-serif" font-weight="600">${l}</text>`
@@ -201,6 +215,21 @@ ensureColumn('orders', 'last_lat', 'REAL');
 ensureColumn('orders', 'last_lng', 'REAL');
 ensureColumn('orders', 'location_at', 'TEXT');
 
+// Additive migration for distance-based pricing. Columns only: no backfill and no
+// repricing, so every order already in the database keeps the price it was placed at.
+ensureColumn('orders', 'pickup_lat', 'REAL');
+ensureColumn('orders', 'pickup_lng', 'REAL');
+ensureColumn('orders', 'dropoff_lat', 'REAL');
+ensureColumn('orders', 'dropoff_lng', 'REAL');
+ensureColumn('orders', 'distance_km', 'REAL');
+ensureColumn('orders', 'duration_min', 'REAL');
+ensureColumn('orders', 'pricing_basis', 'TEXT');
+ensureColumn('orders', 'base_fare', 'REAL');
+ensureColumn('orders', 'distance_fee', 'REAL');
+ensureColumn('orders', 'time_fee', 'REAL');
+ensureColumn('orders', 'heavy_fee', 'REAL');
+ensureColumn('orders', 'min_adjust', 'REAL');
+
 function nowStamp() {
   const d = new Date();
   const p = (n) => String(n).padStart(2, '0');
@@ -226,7 +255,8 @@ function getAllSettings() {
     instapay: String(getSetting('instapay', 'trascoexpress@instapay')),
     interGovSurcharge: Number(getSetting('interGovSurcharge', 35)),
     logoUrl: String(getSetting('logoUrl', '/assets/logo.jpg')),
-    shipmentTypes: getSetting('shipmentTypes', DEFAULT_SHIPMENT_TYPES)
+    shipmentTypes: getSetting('shipmentTypes', DEFAULT_SHIPMENT_TYPES),
+    pricing: { ...DEFAULT_PRICING, ...(getSetting('pricing', {}) || {}) }
   };
 }
 
@@ -372,6 +402,23 @@ function mapOrder(o) {
     commissionPct: Number(o.commission_pct),
     commissionAmount: Number(o.commission_amount),
     courierShare: Number(o.courier_share),
+    // Distance pricing breakdown, frozen on the order when it was placed.
+    // Older orders carry no breakdown and keep showing their stored price only.
+    pricing: (o.base_fare == null) ? null : {
+      baseFare: Number(o.base_fare),
+      distanceFee: Number(o.distance_fee || 0),
+      timeFee: Number(o.time_fee || 0),
+      heavyFee: Number(o.heavy_fee || 0),
+      minAdjustment: Number(o.min_adjust || 0),
+      distanceKm: o.distance_km == null ? null : Number(o.distance_km),
+      durationMin: o.duration_min == null ? null : Number(o.duration_min),
+      platformFee: Number(o.commission_amount),
+      courierShare: Number(o.courier_share),
+      total: Number(o.price),
+      basis: o.pricing_basis || null
+    },
+    pickupPoint: (o.pickup_lat != null && o.pickup_lng != null) ? { lat: Number(o.pickup_lat), lng: Number(o.pickup_lng) } : null,
+    dropoffPoint: (o.dropoff_lat != null && o.dropoff_lng != null) ? { lat: Number(o.dropoff_lat), lng: Number(o.dropoff_lng) } : null,
     status: o.status,
     pickupPhoto: o.pickup_photo || null,
     deliveryPhoto: o.delivery_photo || null,
@@ -405,16 +452,121 @@ function redactOrderForCourier(order) {
   };
 }
 
-function calculatePriceServer(settings, typeId, weightKg, pickupGov, dropoffGov) {
-  const type = settings.shipmentTypes[typeId] || DEFAULT_SHIPMENT_TYPES.city_light;
-  const w = Math.max(0.5, Number(weightKg) || 1);
-  const weightFee = Math.round(w * Number(type.perKg));
-  const crossGov = (typeId === 'inter_gov' && pickupGov && dropoffGov && pickupGov !== dropoffGov)
-    ? Number(settings.interGovSurcharge || 0) : 0;
-  const total = Math.round(Number(type.basePrice) + weightFee + crossGov);
-  const pct = Number(settings.commissionPct || 15);
-  const fee = Number(((total * pct) / 100).toFixed(2));
-  return { total, pct, fee, net: Number((total - fee).toFixed(2)) };
+function round2(n) { return Math.round((Number(n) + Number.EPSILON) * 100) / 100; }
+
+function haversineKm(a, b) {
+  const R = 6371;
+  const toRad = (d) => (Number(d) * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const s = Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+}
+
+function normalizePoint(lat, lng) {
+  const la = Number(lat);
+  const ln = Number(lng);
+  if (!Number.isFinite(la) || !Number.isFinite(ln)) return null;
+  if (Math.abs(la) > 90 || Math.abs(ln) > 180) return null;
+  if (la === 0 && ln === 0) return null;
+  return { lat: Number(la.toFixed(6)), lng: Number(ln.toFixed(6)) };
+}
+
+// Route distance + drive time between the pickup and drop-off pins.
+// Primary: OSRM road routing (no API key). Fallback: straight line x road factor.
+const routeCache = new Map();
+let lastRouteCallAt = 0;
+
+async function routeBetween(pricing, pickup, dropoff) {
+  const key = `${pickup.lat.toFixed(3)},${pickup.lng.toFixed(3)}|${dropoff.lat.toFixed(3)},${dropoff.lng.toFixed(3)}`;
+  const cached = routeCache.get(key);
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.value;
+
+  let value = null;
+  const base = String(pricing.routingUrl || DEFAULT_PRICING.routingUrl).replace(/\/+$/, '');
+  if (/^https?:\/\//.test(base)) {
+    const url = `${base}/${pickup.lng},${pickup.lat};${dropoff.lng},${dropoff.lat}?overview=false&alternatives=false&steps=false`;
+    try {
+      // Pace calls to the public routing service (~4 per second at most)
+      const wait = Math.max(0, 250 - (Date.now() - lastRouteCallAt));
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      lastRouteCallAt = Date.now();
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(5000),
+        headers: { Accept: 'application/json', 'User-Agent': 'TrascoExpress/1.0 (delivery pricing)' }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const route = data && Array.isArray(data.routes) ? data.routes[0] : null;
+        if (route && Number.isFinite(Number(route.distance)) && Number(route.distance) > 0) {
+          value = {
+            distanceKm: Math.max(0.1, Math.round(Number(route.distance) / 100) / 10),
+            durationMin: Math.max(1, Math.round((Number(route.duration || 0) / 60) * Number(pricing.durationFactor || 1))),
+            basis: 'route'
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('[TRASCO] routing lookup failed, using straight-line estimate:', err.message);
+    }
+  }
+
+  if (!value) {
+    const straight = haversineKm(pickup, dropoff);
+    const km = Math.max(0.1, Math.round(straight * Number(pricing.roadFactor || 1.35) * 10) / 10);
+    // ~21 km/h average city speed when no drive time is available
+    value = { distanceKm: km, durationMin: Math.max(1, Math.round((km / 0.35))), basis: 'estimate' };
+  }
+
+  routeCache.set(key, { at: Date.now(), value });
+  if (routeCache.size > 800) {
+    for (const k of routeCache.keys()) { routeCache.delete(k); if (routeCache.size <= 600) break; }
+  }
+  return value;
+}
+
+// base + per km + per minute, floored at the minimum fare, plus the heavy surcharge.
+// TRASCO keeps a flat fee per order; the courier keeps the rest.
+function calculateFare(pricing, { distanceKm, durationMin, weightKg }) {
+  const p = { ...DEFAULT_PRICING, ...(pricing || {}) };
+  const km = Math.max(0, Number(distanceKm) || 0);
+  const mins = Math.max(0, Number(durationMin) || 0);
+  const kg = Math.max(0.5, Number(weightKg) || 1);
+
+  const baseFare = round2(p.baseFare);
+  const distanceFee = round2(km * Number(p.perKm));
+  const timeFee = round2(mins * Number(p.perMin));
+  const tripFare = round2(baseFare + distanceFee + timeFee);
+  const minFare = round2(p.minFare);
+  const minApplied = tripFare < minFare;
+  const fareAfterMin = minApplied ? minFare : tripFare;
+  const heavyFee = kg > Number(p.heavyThresholdKg) ? round2(p.heavySurcharge) : 0;
+  const total = round2(fareAfterMin + heavyFee);
+
+  const platformFee = Math.min(round2(p.platformFlatFee), total);
+  const courierShare = round2(total - platformFee);
+  const commissionPct = total > 0 ? round2((platformFee / total) * 100) : 0;
+
+  return {
+    baseFare,
+    distanceFee,
+    timeFee,
+    tripFare,
+    minFare,
+    minApplied,
+    minAdjustment: round2(fareAfterMin - tripFare),
+    heavyFee,
+    heavyApplied: heavyFee > 0,
+    heavyThresholdKg: Number(p.heavyThresholdKg),
+    total,
+    platformFee,
+    courierShare,
+    commissionPct,
+    distanceKm: round2(km),
+    durationMin: Math.round(mins),
+    weightKg: round2(kg)
+  };
 }
 
 function saveDataUrlImage(dataUrl, prefix = 'img') {
@@ -649,6 +801,25 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { orders: visibleOrders, rejectedOrderIds, settings: getAllSettings() });
       }
 
+      // Live fare quote for the order form: distance + drive time -> breakdown
+      if (pathname === '/api/price/quote' && method === 'POST') {
+        const b = await readJsonBody(req);
+        const settings = getAllSettings();
+        const pickup = normalizePoint(b.pickupLat, b.pickupLng);
+        const dropoff = normalizePoint(b.dropoffLat, b.dropoffLng);
+        if (!pickup || !dropoff) {
+          return sendJson(res, 400, { error: 'حدد موقع الاستلام وموقع التسليم على الخريطة لحساب السعر' });
+        }
+        const weight = Math.min(100, Math.max(0.5, Number(b.weight) || 1));
+        const route = await routeBetween(settings.pricing, pickup, dropoff);
+        const fare = calculateFare(settings.pricing, {
+          distanceKm: route.distanceKm,
+          durationMin: route.durationMin,
+          weightKg: weight
+        });
+        return sendJson(res, 200, { quote: { ...fare, basis: route.basis } });
+      }
+
       // Client creates shipment order
       if (pathname === '/api/orders' && method === 'POST') {
         if (me.role !== 'client' && me.role !== 'admin') {
@@ -657,25 +828,40 @@ const server = http.createServer(async (req, res) => {
         const b = await readJsonBody(req);
         const settings = getAllSettings();
         const type = settings.shipmentTypes[b.type] ? b.type : 'city_light';
-        const weight = Math.max(0.5, Number(b.weight) || 1);
+        const weight = Math.min(100, Math.max(0.5, Number(b.weight) || 1));
         const pickupGov = String(b.pickupGov || '').trim();
         const dropoffGov = String(b.dropoffGov || '').trim();
         if (!pickupGov || !b.pickupAddress || !dropoffGov || !b.dropoffAddress || !b.details || !b.receiverName || !b.receiverPhone) {
           return sendJson(res, 400, { error: 'يرجى استكمال بيانات الشحنة والعنوان والمستلم' });
         }
-        const calc = calculatePriceServer(settings, type, weight, pickupGov, dropoffGov);
+        const pickup = normalizePoint(b.pickupLat, b.pickupLng);
+        const dropoff = normalizePoint(b.dropoffLat, b.dropoffLng);
+        if (!pickup || !dropoff) {
+          return sendJson(res, 400, { error: 'يرجى تحديد موقع الاستلام وموقع التسليم على الخريطة أولاً' });
+        }
+        const route = await routeBetween(settings.pricing, pickup, dropoff);
+        const fare = calculateFare(settings.pricing, {
+          distanceKm: route.distanceKm,
+          durationMin: route.durationMin,
+          weightKg: weight
+        });
         const count = db.prepare('SELECT COUNT(*) AS c FROM orders').get().c;
         const id = `TRX-${1001 + count}-${crypto.randomInt(10, 99)}`;
         const ts = nowStamp();
         const payMethod = ['vodafone_cash', 'instapay', 'cash'].includes(b.paymentMethod) ? b.paymentMethod : 'cash';
 
         db.prepare(`
-          INSERT INTO orders (id, client_id, courier_id, type, pickup_gov, pickup_address, dropoff_gov, dropoff_address, details, weight, notes, receiver_name, receiver_phone, payment_method, transfer_ref, price, commission_pct, commission_amount, courier_share, status, created_at, updated_at)
-          VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+          INSERT INTO orders (id, client_id, courier_id, type, pickup_gov, pickup_address, dropoff_gov, dropoff_address, details, weight, notes, receiver_name, receiver_phone, payment_method, transfer_ref, price, commission_pct, commission_amount, courier_share, status, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, distance_km, duration_min, pricing_basis, base_fare, distance_fee, time_fee, heavy_fee, min_adjust, created_at, updated_at)
+          VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           id, me.id, type, pickupGov, String(b.pickupAddress).trim(), dropoffGov, String(b.dropoffAddress).trim(),
           String(b.details).trim(), weight, String(b.notes || '').trim(), String(b.receiverName).trim(), String(b.receiverPhone).trim(),
-          payMethod, String(b.transferRef || '').trim(), calc.total, calc.pct, calc.fee, calc.net, ts, ts
+          payMethod, String(b.transferRef || '').trim(),
+          fare.total, fare.commissionPct, fare.platformFee, fare.courierShare,
+          pickup.lat, pickup.lng, dropoff.lat, dropoff.lng,
+          fare.distanceKm, fare.durationMin, route.basis,
+          fare.baseFare, fare.distanceFee, fare.timeFee, fare.heavyFee, fare.minAdjustment,
+          ts, ts
         );
         return sendJson(res, 201, { order: mapOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(id)) });
       }
@@ -754,13 +940,10 @@ const server = http.createServer(async (req, res) => {
           if (me.role !== 'courier' || me.status !== 'approved') {
             return sendJson(res, 403, { error: 'حسابك غير معتمد بعد — لا يمكنك قبول الرحلات' });
           }
-          const settings = getAllSettings();
-          const pct = Number(settings.commissionPct);
-          const fee = Number(((ord.price * pct) / 100).toFixed(2));
-          const net = Number((ord.price - fee).toFixed(2));
-          // Atomic race-safe accept
-          const info = db.prepare("UPDATE orders SET courier_id = ?, status = 'accepted', commission_pct = ?, commission_amount = ?, courier_share = ?, updated_at = ? WHERE id = ? AND status = 'pending'")
-            .run(me.id, pct, fee, net, nowStamp(), orderId);
+          // The price, the platform fee and the courier share were fixed when the order
+          // was placed. Accepting never recomputes them from the current settings.
+          const info = db.prepare("UPDATE orders SET courier_id = ?, status = 'accepted', updated_at = ? WHERE id = ? AND status = 'pending'")
+            .run(me.id, nowStamp(), orderId);
           if (info.changes === 0) return sendJson(res, 409, { error: 'تم قبول هذه الرحلة بالفعل من مندوب آخر' });
           return sendJson(res, 200, { order: mapOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId)) });
         }
@@ -870,6 +1053,29 @@ const server = http.createServer(async (req, res) => {
           if (b.walletHolder !== undefined) setSetting('walletHolder', String(b.walletHolder).trim());
           if (b.interGovSurcharge !== undefined) setSetting('interGovSurcharge', Math.max(0, Number(b.interGovSurcharge) || 0));
           if (b.shipmentTypes && typeof b.shipmentTypes === 'object') setSetting('shipmentTypes', b.shipmentTypes);
+          if (b.pricing && typeof b.pricing === 'object') {
+            const current = { ...DEFAULT_PRICING, ...(getSetting('pricing', {}) || {}) };
+            const num = (key, min, max) => {
+              if (b.pricing[key] === undefined) return;
+              const v = Number(b.pricing[key]);
+              if (!Number.isFinite(v)) return;
+              current[key] = Math.min(max, Math.max(min, v));
+            };
+            num('baseFare', 0, 10000);
+            num('perKm', 0, 1000);
+            num('perMin', 0, 1000);
+            num('minFare', 0, 10000);
+            num('heavySurcharge', 0, 10000);
+            num('heavyThresholdKg', 0, 500);
+            num('platformFlatFee', 0, 10000);
+            num('durationFactor', 0.5, 5);
+            num('roadFactor', 1, 3);
+            if (b.pricing.routingUrl !== undefined) {
+              const url = String(b.pricing.routingUrl || '').trim() || DEFAULT_PRICING.routingUrl;
+              current.routingUrl = /^https?:\/\//.test(url) ? url : DEFAULT_PRICING.routingUrl;
+            }
+            setSetting('pricing', current);
+          }
           return sendJson(res, 200, { settings: getAllSettings() });
         }
 
