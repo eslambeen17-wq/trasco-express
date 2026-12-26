@@ -740,7 +740,7 @@ function renderQuote(q, message) {
   html += row(tr('المسافة', 'Distance'), `${fmtNum(q.distanceKm)} ${tr('كم', 'km')} × ${fmtMoney(p.perKm ?? 7)}`, q.distanceFee);
   html += row(tr('الوقت', 'Time'), `${fmtNum(q.durationMin, 0)} ${tr('دقيقة', 'min')} × ${fmtMoney(p.perMin ?? 0.5)}`, q.timeFee);
   if (q.minApplied) html += row(tr('فرق الحد الأدنى للأجرة', 'Minimum fare top-up'), `${tr('قبل الحد الأدنى', 'Before minimum')}: ${fmtMoney(q.tripFare)}`, q.minAdjustment);
-  if (q.heavyApplied) html += row(tr('رسوم الوزن الثقيل', 'Heavy parcel surcharge'), `${tr('أكثر من', 'Above')} ${fmtNum(q.heavyThresholdKg, 0)} ${tr('كجم', 'kg')}`, q.heavyFee);
+  if (q.heavyApplied) html += row(tr('رسوم الوزن الثقيل', 'Heavy parcel surcharge'), `${fmtNum(q.heavyKgOver)} ${tr('كجم فوق', 'kg over')} ${fmtNum(q.heavyThresholdKg, 0)} × ${fmtMoney(q.heavyPerKg)}/${tr('كجم', 'kg')}`, q.heavyFee);
   lines.innerHTML = html;
   total.textContent = fmtMoney(q.total);
   if (note) note.textContent = `${fmtNum(q.distanceKm)} ${tr('كم', 'km')} • ${fmtNum(q.durationMin, 0)} ${tr('دقيقة', 'min')}`;
@@ -793,7 +793,7 @@ function renderOrderFareLines(o) {
   if (p.distanceKm != null) parts.push(`${tr('مسافة','Distance')} ${fmtNum(p.distanceKm)} ${tr('كم','km')}: ${fmtMoney(p.distanceFee)}`);
   if (p.durationMin != null) parts.push(`${tr('وقت','Time')} ${fmtNum(p.durationMin, 0)} ${tr('دقيقة','min')}: ${fmtMoney(p.timeFee)}`);
   if (p.minAdjustment > 0) parts.push(`${tr('حد أدنى','Minimum')}: ${fmtMoney(p.minAdjustment)}`);
-  if (p.heavyFee > 0) parts.push(`${tr('وزن ثقيل','Heavy')}: ${fmtMoney(p.heavyFee)}`);
+  if (p.heavyFee > 0) parts.push(`${tr('وزن ثقيل','Heavy')}${p.heavyKgOver != null ? ` ${fmtNum(p.heavyKgOver)} ${tr('كجم','kg')} × ${fmtMoney(p.heavyPerKg)}` : ''}: ${fmtMoney(p.heavyFee)}`);
   return `<div class="text-xs text-muted" style="line-height:1.7;">🧾 ${parts.join(' • ')}</div>`;
 }
 
@@ -1146,12 +1146,12 @@ function renderAdmSettings() {
         <div class="form-group"><label class="form-label">${tr('سعر الدقيقة (ج.م)','Price per minute (EGP)')}</label><input id="pr-min" type="number" min="0" step="0.25" class="form-control" value="${pr.perMin}" required /></div>
         <div class="form-group"><label class="form-label">${tr('الحد الأدنى للأجرة (ج.م)','Minimum fare (EGP)')}</label><input id="pr-minfare" type="number" min="0" step="0.5" class="form-control" value="${pr.minFare}" required /></div>
         <div class="form-group"><label class="form-label">${tr('حد الوزن الثقيل (كجم)','Heavy weight threshold (kg)')}</label><input id="pr-heavykg" type="number" min="0" step="0.5" class="form-control" value="${pr.heavyThresholdKg}" required /></div>
-        <div class="form-group"><label class="form-label">${tr('رسوم الوزن الثقيل (ج.م)','Heavy surcharge (EGP)')}</label><input id="pr-heavy" type="number" min="0" step="0.5" class="form-control" value="${pr.heavySurcharge}" required /></div>
+        <div class="form-group"><label class="form-label">${tr('رسوم الوزن الثقيل (ج.م لكل كجم فوق الحد)','Heavy surcharge (EGP per kg above the threshold)')}</label><input id="pr-heavy" type="number" min="0" step="0.25" class="form-control" value="${pr.heavyPerKg}" required /></div>
         <div class="form-group"><label class="form-label">${tr('رسوم تراسكو لكل طلب (ج.م)','Trasco fee per order (EGP)')}</label><input id="pr-fee" type="number" min="0" step="0.5" class="form-control" value="${pr.platformFlatFee}" required /></div>
         <div class="form-group"><label class="form-label">${tr('معامل تصحيح وقت الطريق','Drive-time factor')}</label><input id="pr-durfactor" type="number" min="0.5" max="5" step="0.05" class="form-control" value="${pr.durationFactor ?? 1}" required /></div>
         <div class="form-group"><label class="form-label">${tr('معامل تقدير المسافة عند تعذر الطريق','Road factor (fallback)')}</label><input id="pr-roadfactor" type="number" min="1" max="3" step="0.05" class="form-control" value="${pr.roadFactor}" required /></div>
         <div class="form-group" style="grid-column:1/-1;"><label class="form-label">${tr('خدمة حساب المسارات (OSRM)','Routing service URL (OSRM)')}</label><input id="pr-route-url" class="form-control" dir="ltr" value="${esc(pr.routingUrl||'')}" /></div>
-        <div class="text-xs text-muted" style="grid-column:1/-1;">${tr('السعر = الأساسية + (كم × سعر الكيلومتر) + (دقائق × سعر الدقيقة)، ولا يقل عن الحد الأدنى، ثم تُضاف رسوم الوزن الثقيل. التغيير لا يمس أي طلب سابق.','Fare = base + (km × per km) + (minutes × per minute), never below the minimum, then the heavy surcharge is added. Changes never affect existing orders.')}</div>
+        <div class="text-xs text-muted" style="grid-column:1/-1;">${tr('السعر = الأساسية + (كم × سعر الكيلومتر) + (دقائق × سعر الدقيقة)، ولا يقل عن الحد الأدنى، ثم تُضاف رسوم الوزن الثقيل عن كل كجم فوق الحد. التغيير لا يمس أي طلب سابق.','Fare = base + (km × per km) + (minutes × per minute), never below the minimum, then the heavy surcharge is added. Changes never affect existing orders.')}</div>
         <button type="submit" class="btn btn-teal w-full" style="grid-column:1/-1;">${tr('حفظ التسعير','Save Pricing')}</button>
       </form>
     </div>
@@ -1173,7 +1173,7 @@ async function savePricing(e) {
     perMin: num('pr-min'),
     minFare: num('pr-minfare'),
     heavyThresholdKg: num('pr-heavykg'),
-    heavySurcharge: num('pr-heavy'),
+    heavyPerKg: num('pr-heavy'),
     platformFlatFee: num('pr-fee'),
     durationFactor: num('pr-durfactor') || 1,
     roadFactor: num('pr-roadfactor') || 1.35,
