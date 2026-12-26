@@ -48,7 +48,7 @@ const T = {
     docs: { selfie: 'صورة سيلفي للوجه', nationalId: 'صورة البطاقة الشخصية', drivingLicense: 'صورة رخصة القيادة', vehiclePhoto: 'صورة الموتوسيكل / العربية', vehicleLicense: 'صورة رخصة المركبة' }
   },
   en: {
-    brand: 'Trasco Express', sub: 'تراسكو إكسبريس • Live Backend', live: 'Live DB', logout: 'Logout', langBtn: 'عربي', cur: 'EGP',
+    brand: 'Trasco Express', sub: 'تراسكو إكسبريس • Live Backend', live: 'Live', logout: 'Logout', langBtn: 'عربي', cur: 'EGP',
     login: 'Login', regClient: 'Register Client', regCourier: 'Register Courier',
     pending: 'Pending', accepted: 'Accepted', picked_up: 'Picked Up', on_the_way: 'On The Way', delivered: 'Delivered', cancelled: 'Cancelled',
     approved: 'Approved', rejected: 'Rejected',
@@ -332,10 +332,6 @@ function renderLoginScreen() {
             <div class="text-sm" style="color:#8cd7e8;font-weight:700;">Trasco Express Logistics</div>
           </div>
         </div>
-        <p>${tr(
-          'النسخة الحقيقية الكاملة متصلة بخادم وقاعدة بيانات SQLite مشتركة — كل طلب ومندوب وصورة محفوظة على الخادم وتظهر لكل المستخدمين مباشرة.',
-          'Real full-stack edition powered by a live server & shared SQLite database — orders, wallets, approvals, and photos sync across all users.'
-        )}</p>
         <ul class="feature-list">
           <li><span class="feature-dot" style="background:#2a9cb4;"></span>${tr('4 أنواع شحن: داخل المدينة، خارج المدينة، دليفري عربية، محافظات', '4 types: Light City, Outside, Car Delivery, Inter-Governorate')}</li>
           <li><span class="feature-dot" style="background:#76b536;"></span>${tr('توثيق كامل للمندوبين بـ 5 صور ومراجعة الإدارة قبل العمل', '5-photo courier verification enforced by the server')}</li>
@@ -1150,6 +1146,10 @@ function renderAdmSettings() {
         <div><div class="fw-700 text-sm mb-2">${tr('شعار Trasco Express','Company Logo')}</div><div class="flex gap-2 flex-wrap"><label class="btn btn-primary btn-sm" style="cursor:pointer;">📤 ${tr('رفع شعار','Upload')}<input type="file" accept="image/*" class="hidden" onchange="uploadLogo(this)" /></label><button type="button" class="btn btn-outline btn-sm" onclick="resetLogo()">${tr('استعادة','Reset')}</button></div></div>
       </div>
       <div class="text-xs text-muted">${tr('الأسعار كلها في بطاقة «تسعير المسافة» بالجوار.','All fares live in the distance pricing card next to this one.')}</div>
+      <div class="text-xs text-muted" style="border-top:1px solid var(--border);margin-top:0.75rem;padding-top:0.75rem;line-height:1.7;">
+        <div class="fw-700 mb-1">${tr('معلومات النظام (تظهر للإدارة فقط)','System info (admin only)')}</div>
+        ${tr('النسخة الحقيقية الكاملة متصلة بخادم وقاعدة بيانات SQLite مشتركة — كل طلب ومندوب وصورة محفوظة على الخادم وتظهر لكل المستخدمين مباشرة.','Real full-stack edition powered by a live server & shared SQLite database — orders, wallets, approvals, and photos sync across all users.')}
+      </div>
     </div>
 
     <div class="card" style="grid-column:1/-1;">
