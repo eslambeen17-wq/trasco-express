@@ -86,7 +86,7 @@ const DEFAULT_PRICING = {
   perKm: 7,
   perMin: 0.5,
   minFare: 45,
-  heavySurcharge: 15,
+  heavyPerKg: 2,
   heavyThresholdKg: 10,
   platformFlatFee: 8,
   durationFactor: 1,
@@ -541,7 +541,10 @@ function calculateFare(pricing, { distanceKm, durationMin, weightKg }) {
   const minFare = round2(p.minFare);
   const minApplied = tripFare < minFare;
   const fareAfterMin = minApplied ? minFare : tripFare;
-  const heavyFee = kg > Number(p.heavyThresholdKg) ? round2(p.heavySurcharge) : 0;
+  const heavyThreshold = Number(p.heavyThresholdKg);
+  const heavyKgOver = kg > heavyThreshold ? round2(kg - heavyThreshold) : 0;
+  const heavyPerKg = round2(p.heavyPerKg);
+  const heavyFee = heavyKgOver > 0 ? round2(heavyKgOver * heavyPerKg) : 0;
   const total = round2(fareAfterMin + heavyFee);
 
   const platformFee = Math.min(round2(p.platformFlatFee), total);
@@ -558,6 +561,8 @@ function calculateFare(pricing, { distanceKm, durationMin, weightKg }) {
     minAdjustment: round2(fareAfterMin - tripFare),
     heavyFee,
     heavyApplied: heavyFee > 0,
+    heavyKgOver,
+    heavyPerKg,
     heavyThresholdKg: Number(p.heavyThresholdKg),
     total,
     platformFee,
@@ -810,7 +815,7 @@ const server = http.createServer(async (req, res) => {
         if (!pickup || !dropoff) {
           return sendJson(res, 400, { error: 'حدد موقع الاستلام وموقع التسليم على الخريطة لحساب السعر' });
         }
-        const weight = Math.min(100, Math.max(0.5, Number(b.weight) || 1));
+        const weight = Math.min(5000, Math.max(0.5, Number(b.weight) || 1));
         const route = await routeBetween(settings.pricing, pickup, dropoff);
         const fare = calculateFare(settings.pricing, {
           distanceKm: route.distanceKm,
@@ -828,7 +833,7 @@ const server = http.createServer(async (req, res) => {
         const b = await readJsonBody(req);
         const settings = getAllSettings();
         const type = settings.shipmentTypes[b.type] ? b.type : 'city_light';
-        const weight = Math.min(100, Math.max(0.5, Number(b.weight) || 1));
+        const weight = Math.min(5000, Math.max(0.5, Number(b.weight) || 1));
         const pickupGov = String(b.pickupGov || '').trim();
         const dropoffGov = String(b.dropoffGov || '').trim();
         if (!pickupGov || !b.pickupAddress || !dropoffGov || !b.dropoffAddress || !b.details || !b.receiverName || !b.receiverPhone) {
@@ -1065,7 +1070,7 @@ const server = http.createServer(async (req, res) => {
             num('perKm', 0, 1000);
             num('perMin', 0, 1000);
             num('minFare', 0, 10000);
-            num('heavySurcharge', 0, 10000);
+            num('heavyPerKg', 0, 1000);
             num('heavyThresholdKg', 0, 500);
             num('platformFlatFee', 0, 10000);
             num('durationFactor', 0.5, 5);
@@ -1074,6 +1079,7 @@ const server = http.createServer(async (req, res) => {
               const url = String(b.pricing.routingUrl || '').trim() || DEFAULT_PRICING.routingUrl;
               current.routingUrl = /^https?:\/\//.test(url) ? url : DEFAULT_PRICING.routingUrl;
             }
+            delete current.heavySurcharge; // replaced by the per-kg rate
             setSetting('pricing', current);
             // A saved pricing change must show on the very next quote: drop cached routes.
             routeCache.clear();
