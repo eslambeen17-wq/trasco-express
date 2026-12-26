@@ -155,14 +155,27 @@ async function api(url, opts = {}) {
   return data;
 }
 
-function calcPriceLocal(typeId, weightKg, pickupGov, dropoffGov) {
-  const tp = getTypeInfo(typeId);
-  const w = Math.max(0.5, Number(weightKg) || 1);
-  const weightFee = Math.round(w * Number(tp.perKg));
-  const crossGov = (typeId === 'inter_gov' && pickupGov && dropoffGov && pickupGov !== dropoffGov)
-    ? Number(settings?.interGovSurcharge || 0) : 0;
-  const total = Math.round(Number(tp.basePrice) + weightFee + crossGov);
-  return { basePrice: Number(tp.basePrice), weightFee, crossGov, total };
+// ---- Distance-based pricing (order form) ----
+let pickupPoint = null;
+let dropoffPoint = null;
+let pinMode = 'pickup';
+let lastQuote = null;
+let quoteSeq = 0;
+let orderPickerMap = null;
+let orderPickerLayers = { pickup: null, dropoff: null };
+
+const fmtNum = (n, d = 2) => {
+  const v = Number(n || 0);
+  return Number.isInteger(v) ? String(v) : v.toFixed(d).replace(/0+$/, '').replace(/\.$/, '');
+};
+
+function resetPins() {
+  pickupPoint = null;
+  dropoffPoint = null;
+  pinMode = 'pickup';
+  lastQuote = null;
+  orderPickerLayers = { pickup: null, dropoff: null };
+  render();
 }
 
 function closeModal() { document.getElementById('modal-root').innerHTML = ''; }
@@ -296,7 +309,7 @@ function renderAuthTabs(active) {
 // ---- Login & Registration ----
 function renderLoginScreen() {
   const logoSrc = settings?.logoUrl || '/assets/logo.jpg';
-  const comm = settings?.commissionPct ?? 15;
+  const pr = settings?.pricing || {};
   return `
     <div class="auth-shell">
       <section class="auth-hero">
@@ -315,7 +328,7 @@ function renderLoginScreen() {
           <li><span class="feature-dot" style="background:#2a9cb4;"></span>${tr('4 أنواع شحن: داخل المدينة، خارج المدينة، دليفري عربية، محافظات', '4 types: Light City, Outside, Car Delivery, Inter-Governorate')}</li>
           <li><span class="feature-dot" style="background:#76b536;"></span>${tr('توثيق كامل للمندوبين بـ 5 صور ومراجعة الإدارة قبل العمل', '5-photo courier verification enforced by the server')}</li>
           <li><span class="feature-dot" style="background:#df7a38;"></span>${tr('تخزين حقيقي للصور على الخادم (استلام + تسليم + مستندات)', 'Real server-side image storage for IDs & proofs')}</li>
-          <li><span class="feature-dot" style="background:#f5c542;"></span>${tr(`عمولة ديناميكية (${comm}%) + فودافون كاش وإنستاباي`, `Dynamic commission (${comm}%) + Vodafone Cash & InstaPay`)}</li>
+          <li><span class="feature-dot" style="background:#f5c542;"></span>${tr(`تسعير حسب المسافة: ${pr.baseFare ?? 16} ج.م + ${pr.perKm ?? 7} ج.م/كم + ${pr.perMin ?? 0.5} ج.م/دقيقة`, `Distance pricing: ${pr.baseFare ?? 16} EGP + ${pr.perKm ?? 7} EGP/km + ${pr.perMin ?? 0.5} EGP/min`)}</li>
         </ul>
       </section>
 
@@ -523,39 +536,223 @@ function renderClientDashboard() {
 function renderClientNewOrderForm() {
   const types = Object.values(settings?.shipmentTypes || {});
   const pg0 = currentUser.city || GOVERNORATES[0];
-  const calc = calcPriceLocal(newOrderType, 2, pg0, pg0);
   return `<div class="card">
-    <div class="card-header"><h3 class="card-title">${tr('إنشاء طلب شحنة جديدة','Create Shipment Order')}</h3><span class="badge badge-approved">${tr('تسعير فوري من الخادم','Server-verified pricing')}</span></div>
+    <div class="card-header"><h3 class="card-title">${tr('إنشاء طلب شحنة جديدة','Create Shipment Order')}</h3><span class="badge badge-approved">${tr('تسعير حسب المسافة','Distance-based pricing')}</span></div>
     <form onsubmit="handleCreateOrder(event)" class="form-grid">
       <div class="type-grid">
-        ${types.map(tp=>`<button type="button" class="type-card ${newOrderType===tp.id?'selected':''}" onclick="newOrderType='${tp.id}';render();"><span class="type-icon">${tp.icon}</span><span class="type-name">${lang==='ar'?esc(tp.ar):esc(tp.en)}</span><span class="type-price">${fmtMoney(tp.basePrice)}</span><span class="text-xs text-muted">+${fmtMoney(tp.perKg)}/${tr('كجم','kg')}</span></button>`).join('')}
+        ${types.map(tp=>`<button type="button" class="type-card ${newOrderType===tp.id?'selected':''}" onclick="newOrderType='${tp.id}';render();"><span class="type-icon">${tp.icon}</span><span class="type-name">${lang==='ar'?esc(tp.ar):esc(tp.en)}</span><span class="text-xs text-muted">${esc(tp.maxHint||'')}</span></button>`).join('')}
       </div>
       <div class="form-grid cols-2">
-        <div class="form-group"><label class="form-label">${tr('محافظة الاستلام','Pickup Gov')}</label><select id="no-pgov" class="form-control" onchange="updateLivePrice()">${GOVERNORATES.map(g=>`<option value="${esc(g)}" ${g===pg0?'selected':''}>${esc(g)}</option>`).join('')}</select></div>
+        <div class="form-group"><label class="form-label">${tr('محافظة الاستلام','Pickup Gov')}</label><select id="no-pgov" class="form-control">${GOVERNORATES.map(g=>`<option value="${esc(g)}" ${g===pg0?'selected':''}>${esc(g)}</option>`).join('')}</select></div>
         <div class="form-group"><label class="form-label">${tr('عنوان الاستلام *','Pickup Address *')}</label><input id="no-paddr" class="form-control" required value="${esc(currentUser.address||'')}" /></div>
-        <div class="form-group"><label class="form-label">${tr('محافظة التسليم','Drop-off Gov')}</label><select id="no-dgov" class="form-control" onchange="updateLivePrice()">${GOVERNORATES.map(g=>`<option value="${esc(g)}" ${g===pg0?'selected':''}>${esc(g)}</option>`).join('')}</select></div>
+        <div class="form-group"><label class="form-label">${tr('محافظة التسليم','Drop-off Gov')}</label><select id="no-dgov" class="form-control">${GOVERNORATES.map(g=>`<option value="${esc(g)}" ${g===pg0?'selected':''}>${esc(g)}</option>`).join('')}</select></div>
         <div class="form-group"><label class="form-label">${tr('عنوان التسليم *','Drop-off Address *')}</label><input id="no-daddr" class="form-control" required /></div>
         <div class="form-group"><label class="form-label">${tr('اسم المستلم *','Receiver Name *')}</label><input id="no-rname" class="form-control" required /></div>
         <div class="form-group"><label class="form-label">${tr('هاتف المستلم *','Receiver Phone *')}</label><input id="no-rphone" class="form-control" required placeholder="01XXXXXXXXX" /></div>
-        <div class="form-group"><label class="form-label">${tr('الوزن (كجم) *','Weight (kg) *')}</label><input id="no-weight" type="number" min="0.5" step="0.5" value="2" class="form-control" required oninput="updateLivePrice()" /></div>
+        <div class="form-group"><label class="form-label">${tr('الوزن (كجم) *','Weight (kg) *')}</label><input id="no-weight" type="number" min="0.5" step="0.5" value="2" class="form-control" required oninput="refreshQuote()" /></div>
         <div class="form-group"><label class="form-label">${tr('طريقة الدفع','Payment Method')}</label><select id="no-pay" class="form-control" onchange="newOrderPayMethod=this.value;document.getElementById('pay-wrap').classList.toggle('hidden',this.value==='cash');"><option value="vodafone_cash" ${newOrderPayMethod==='vodafone_cash'?'selected':''}>${t('vodafone_cash')}</option><option value="instapay" ${newOrderPayMethod==='instapay'?'selected':''}>${t('instapay')}</option><option value="cash" ${newOrderPayMethod==='cash'?'selected':''}>${t('cash')}</option></select></div>
       </div>
+
+      <div class="card" style="box-shadow:none;border:1px dashed var(--border);">
+        <div class="card-header"><h3 class="card-title">📍 ${tr('موقع الاستلام وموقع التسليم','Pickup and drop-off points')}</h3></div>
+        <div class="flex gap-2 flex-wrap mb-2">
+          <button type="button" id="pin-btn-pickup" class="btn btn-sm ${pinMode==='pickup'?'btn-teal':'btn-outline'}" onclick="setPinMode('pickup')">📍 ${tr('موقع الاستلام','Pickup point')}</button>
+          <button type="button" id="pin-btn-dropoff" class="btn btn-sm ${pinMode==='dropoff'?'btn-teal':'btn-outline'}" onclick="setPinMode('dropoff')">🏁 ${tr('موقع التسليم','Drop-off point')}</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="useMyLocation()">🎯 ${tr('استخدم موقعي الحالي','Use my current location')}</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="resetPins()">↺ ${tr('إعادة تعيين','Reset')}</button>
+        </div>
+        <div id="order-pick-map" class="map-box" style="height:280px;"></div>
+        <div class="text-xs text-muted mt-2">${tr('اضغط على الخريطة لوضع النقطة المختارة. بدّل بين «موقع الاستلام» و«موقع التسليم» لتعديل أي نقطة.','Tap the map to place the selected point. Switch between Pickup and Drop-off to move each one.')}</div>
+        <div class="text-xs fw-700 mt-2" id="pin-hint" style="color:var(--teal);"></div>
+        <div class="list-stack mt-2" style="gap:0.35rem;" id="pin-status"></div>
+      </div>
+
       <div class="form-group"><label class="form-label">${tr('تفاصيل الشحنة *','Shipment Details *')}</label><input id="no-details" class="form-control" required /></div>
       <div class="form-group"><label class="form-label">${tr('ملاحظات للمندوب','Notes')}</label><textarea id="no-notes" class="form-control"></textarea></div>
       <div id="pay-wrap" class="${newOrderPayMethod==='cash'?'hidden':''}">${renderPayBox()}<div class="form-group mt-2"><label class="form-label">${tr('رقم مرجع التحويل (اختياري)','Transfer Reference')}</label><input id="no-ref" class="form-control" /></div></div>
-      <div class="price-summary"><div><div class="text-sm fw-700">${tr('السعر التقديري للشحنة','Estimated Price')}</div><div class="text-xs" style="color:rgba(255,255,255,0.78);" id="lp-br">${tr('أساسي:','Base:')} ${fmtMoney(calc.basePrice)} + ${tr('وزن:','Weight:')} ${fmtMoney(calc.weightFee)}</div></div><div class="price-total" id="lp-tot">${fmtMoney(calc.total)}</div></div>
+
+      <div class="card" style="box-shadow:none;border:1px solid var(--border);">
+        <div class="card-header"><h3 class="card-title">🧾 ${tr('تفاصيل السعر','Price breakdown')}</h3><span class="text-xs text-muted" id="quote-basis"></span></div>
+        <div class="list-stack" style="gap:0.35rem;" id="quote-lines"></div>
+        <div class="price-summary mt-2"><div><div class="text-sm fw-700">${tr('الإجمالي المستحق','Total')}</div><div class="text-xs" style="color:rgba(255,255,255,0.78);" id="quote-note"></div></div><div class="price-total" id="lp-tot">—</div></div>
+      </div>
       <button type="submit" class="btn btn-success w-full" style="padding:0.8rem;">🚀 ${tr('تأكيد وإرسال طلب الشحنة','Submit Shipment Order')}</button>
     </form>
   </div>`;
 }
-function updateLivePrice() {
-  const w = document.getElementById('no-weight'); if (!w) return;
-  const c = calcPriceLocal(newOrderType, w.value, document.getElementById('no-pgov')?.value, document.getElementById('no-dgov')?.value);
-  document.getElementById('lp-tot').textContent = fmtMoney(c.total);
-  document.getElementById('lp-br').textContent = `${tr('أساسي:','Base:')} ${fmtMoney(c.basePrice)} + ${tr('وزن:','Weight:')} ${fmtMoney(c.weightFee)}${c.crossGov?` + ${tr('محافظات:','Gov:')} ${fmtMoney(c.crossGov)}`:''}`;
+
+// ---- Order form: pickup/drop-off pins, live distance quote ----
+function setPinMode(mode) {
+  pinMode = mode;
+  updatePinButtons();
 }
+
+function updatePinButtons() {
+  const ids = { pickup: 'pin-btn-pickup', dropoff: 'pin-btn-dropoff' };
+  for (const mode of Object.keys(ids)) {
+    const el = document.getElementById(ids[mode]);
+    if (!el) continue;
+    const on = pinMode === mode;
+    el.classList.toggle('btn-teal', on);
+    el.classList.toggle('btn-outline', !on);
+  }
+  const hint = document.getElementById('pin-hint');
+  if (hint) {
+    hint.textContent = pinMode === 'pickup'
+      ? tr('الوضع الحالي: ضع موقع الاستلام','Now placing: pickup point')
+      : tr('الوضع الحالي: ضع موقع التسليم','Now placing: drop-off point');
+  }
+}
+
+function drawOrderPins() {
+  if (!orderPickerMap || typeof L === 'undefined') return;
+  for (const kind of ['pickup', 'dropoff']) {
+    if (orderPickerLayers[kind]) {
+      try { orderPickerMap.removeLayer(orderPickerLayers[kind]); } catch (e) {}
+      orderPickerLayers[kind] = null;
+    }
+  }
+  const add = (kind, point, color, label) => {
+    if (!point) return;
+    orderPickerLayers[kind] = L.circleMarker([point.lat, point.lng], {
+      radius: 9, color: '#ffffff', weight: 2, fillColor: color, fillOpacity: 1
+    }).addTo(orderPickerMap).bindTooltip(label);
+  };
+  add('pickup', pickupPoint, '#2a9cb4', tr('موقع الاستلام', 'Pickup'));
+  add('dropoff', dropoffPoint, '#df7a38', tr('موقع التسليم', 'Drop-off'));
+  if (pickupPoint && dropoffPoint) {
+    try {
+      orderPickerMap.fitBounds([[pickupPoint.lat, pickupPoint.lng], [dropoffPoint.lat, dropoffPoint.lng]], { padding: [30, 30], maxZoom: 16 });
+    } catch (e) {}
+  }
+}
+
+function mountOrderPicker() {
+  const box = document.getElementById('order-pick-map');
+  if (!box) {
+    if (orderPickerMap) { try { orderPickerMap.remove(); } catch (e) {} orderPickerMap = null; }
+    orderPickerLayers = { pickup: null, dropoff: null };
+    return;
+  }
+  if (typeof L === 'undefined') return;
+  if (orderPickerMap && orderPickerMap.getContainer() === box) { drawOrderPins(); updatePinButtons(); return; }
+  if (orderPickerMap) { try { orderPickerMap.remove(); } catch (e) {} }
+  const center = pickupPoint ? [pickupPoint.lat, pickupPoint.lng] : [30.0444, 31.2357];
+  const map = L.map(box, { scrollWheelZoom: false }).setView(center, pickupPoint ? 14 : 11);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+  }).addTo(map);
+  map.on('click', (e) => placePin({ lat: e.latlng.lat, lng: e.latlng.lng }));
+  orderPickerMap = map;
+  orderPickerLayers = { pickup: null, dropoff: null };
+  drawOrderPins();
+  updatePinButtons();
+  setTimeout(() => { try { map.invalidateSize(); } catch (e) {} }, 150);
+}
+
+function afterPinChange() {
+  updatePinButtons();
+  drawOrderPins();
+  renderPinStatus();
+  refreshQuote();
+}
+
+function placePin(point) {
+  const p = { lat: Number(point.lat.toFixed(6)), lng: Number(point.lng.toFixed(6)) };
+  if (pinMode === 'pickup') {
+    pickupPoint = p;
+    if (!dropoffPoint) pinMode = 'dropoff';
+  } else {
+    dropoffPoint = p;
+    if (!pickupPoint) pinMode = 'pickup';
+  }
+  afterPinChange();
+}
+
+async function useMyLocation() {
+  try {
+    const pos = await getPosition();
+    if (pinMode === 'pickup') {
+      pickupPoint = pos;
+      if (!dropoffPoint) pinMode = 'dropoff';
+    } else {
+      dropoffPoint = pos;
+      if (!pickupPoint) pinMode = 'pickup';
+    }
+    if (orderPickerMap) { try { orderPickerMap.setView([pos.lat, pos.lng], 15); } catch (e) {} }
+    afterPinChange();
+  } catch (err) { showToast(err.message, 'warning'); }
+}
+
+function renderPinStatus() {
+  const box = document.getElementById('pin-status');
+  if (!box) return;
+  const line = (label, p) => `<div class="pay-row"><span class="text-xs fw-700">${label}</span><span class="text-xs" dir="ltr" style="font-variant-numeric:tabular-nums;">${p ? `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}` : tr('لم يُحدد بعد', 'Not set yet')}</span></div>`;
+  box.innerHTML = line('📍 ' + tr('موقع الاستلام', 'Pickup point'), pickupPoint) + line('🏁 ' + tr('موقع التسليم', 'Drop-off point'), dropoffPoint);
+}
+
+async function refreshQuote() {
+  const seq = ++quoteSeq;
+  if (!pickupPoint || !dropoffPoint) {
+    lastQuote = null;
+    renderQuote(null);
+    return;
+  }
+  renderQuote(null, tr('جاري حساب المسافة…', 'Calculating distance…'));
+  const weight = Number(document.getElementById('no-weight')?.value) || 1;
+  try {
+    const data = await api('/api/price/quote', {
+      method: 'POST',
+      body: JSON.stringify({
+        pickupLat: pickupPoint.lat, pickupLng: pickupPoint.lng,
+        dropoffLat: dropoffPoint.lat, dropoffLng: dropoffPoint.lng,
+        weight
+      })
+    });
+    if (seq !== quoteSeq) return;
+    lastQuote = data.quote;
+    renderQuote(lastQuote);
+  } catch (err) {
+    if (seq !== quoteSeq) return;
+    lastQuote = null;
+    renderQuote(null, err.message);
+  }
+}
+
+function renderQuote(q, message) {
+  const lines = document.getElementById('quote-lines');
+  const total = document.getElementById('lp-tot');
+  const note = document.getElementById('quote-note');
+  const basis = document.getElementById('quote-basis');
+  if (!lines || !total) return;
+  if (!q) {
+    lines.innerHTML = `<div class="text-sm text-muted">${esc(message || tr('حدد موقع الاستلام وموقع التسليم على الخريطة لعرض السعر.', 'Set both points on the map to see the price.'))}</div>`;
+    total.textContent = '—';
+    if (note) note.textContent = '';
+    if (basis) basis.textContent = '';
+    return;
+  }
+  const p = settings?.pricing || {};
+  const row = (label, sub, value) => `<div class="pay-row"><div><div class="text-sm fw-700">${label}</div>${sub ? `<div class="text-xs text-muted">${sub}</div>` : ''}</div><strong style="font-variant-numeric:tabular-nums;">${fmtMoney(value)}</strong></div>`;
+  let html = '';
+  html += row(tr('الأجرة الأساسية', 'Base fare'), '', q.baseFare);
+  html += row(tr('المسافة', 'Distance'), `${fmtNum(q.distanceKm)} ${tr('كم', 'km')} × ${fmtMoney(p.perKm ?? 7)}`, q.distanceFee);
+  html += row(tr('الوقت', 'Time'), `${fmtNum(q.durationMin, 0)} ${tr('دقيقة', 'min')} × ${fmtMoney(p.perMin ?? 0.5)}`, q.timeFee);
+  if (q.minApplied) html += row(tr('فرق الحد الأدنى للأجرة', 'Minimum fare top-up'), `${tr('قبل الحد الأدنى', 'Before minimum')}: ${fmtMoney(q.tripFare)}`, q.minAdjustment);
+  if (q.heavyApplied) html += row(tr('رسوم الوزن الثقيل', 'Heavy parcel surcharge'), `${tr('أكثر من', 'Above')} ${fmtNum(q.heavyThresholdKg, 0)} ${tr('كجم', 'kg')}`, q.heavyFee);
+  lines.innerHTML = html;
+  total.textContent = fmtMoney(q.total);
+  if (note) note.textContent = `${fmtNum(q.distanceKm)} ${tr('كم', 'km')} • ${fmtNum(q.durationMin, 0)} ${tr('دقيقة', 'min')}`;
+  if (basis) basis.textContent = q.basis === 'route' ? tr('مسافة الطريق الفعلية', 'Road distance') : tr('تقديري — تعذر حساب الطريق', 'Estimated — route unavailable');
+}
+
 async function handleCreateOrder(e) {
   e.preventDefault();
+  if (!pickupPoint || !dropoffPoint) {
+    showToast(tr('حدد موقع الاستلام وموقع التسليم على الخريطة أولاً', 'Set the pickup and drop-off points on the map first'), 'warning');
+    return;
+  }
   try {
     const res = await api('/api/orders', {
       method: 'POST',
@@ -565,6 +762,10 @@ async function handleCreateOrder(e) {
         pickupAddress: document.getElementById('no-paddr').value.trim(),
         dropoffGov: document.getElementById('no-dgov').value,
         dropoffAddress: document.getElementById('no-daddr').value.trim(),
+        pickupLat: pickupPoint.lat,
+        pickupLng: pickupPoint.lng,
+        dropoffLat: dropoffPoint.lat,
+        dropoffLng: dropoffPoint.lng,
         receiverName: document.getElementById('no-rname').value.trim(),
         receiverPhone: document.getElementById('no-rphone').value.trim(),
         weight: Number(document.getElementById('no-weight').value) || 1,
@@ -574,10 +775,26 @@ async function handleCreateOrder(e) {
         notes: document.getElementById('no-notes').value.trim()
       })
     });
+    pickupPoint = null;
+    dropoffPoint = null;
+    pinMode = 'pickup';
+    lastQuote = null;
     clientTab = 'orders';
     await refreshData();
     showToast(tr(`تم إنشاء الشحنة ${res.order.id}!`, `Order ${res.order.id} created!`), 'success');
   } catch (err) { showToast(err.message, 'error'); }
+}
+
+function renderOrderFareLines(o) {
+  if (!o.pricing) return '';
+  const p = o.pricing;
+  const parts = [];
+  parts.push(`${tr('أساسي','Base')} ${fmtMoney(p.baseFare)}`);
+  if (p.distanceKm != null) parts.push(`${tr('مسافة','Distance')} ${fmtNum(p.distanceKm)} ${tr('كم','km')}: ${fmtMoney(p.distanceFee)}`);
+  if (p.durationMin != null) parts.push(`${tr('وقت','Time')} ${fmtNum(p.durationMin, 0)} ${tr('دقيقة','min')}: ${fmtMoney(p.timeFee)}`);
+  if (p.minAdjustment > 0) parts.push(`${tr('حد أدنى','Minimum')}: ${fmtMoney(p.minAdjustment)}`);
+  if (p.heavyFee > 0) parts.push(`${tr('وزن ثقيل','Heavy')}: ${fmtMoney(p.heavyFee)}`);
+  return `<div class="text-xs text-muted" style="line-height:1.7;">🧾 ${parts.join(' • ')}</div>`;
 }
 
 function renderClientOrders() {
@@ -598,7 +815,8 @@ function renderClientOrders() {
         <div class="route-line"><span class="dot-from"></span><div><strong>${tr('من:','From:')}</strong> ${esc(o.pickupGov)} — ${esc(o.pickupAddress)}</div></div>
         <div class="route-line"><span class="dot-to"></span><div><strong>${tr('إلى:','To:')}</strong> ${esc(o.dropoffGov)} — ${esc(o.dropoffAddress)}</div></div>
       </div>
-      <div class="flex flex-wrap justify-between gap-2 text-sm"><span><strong>${tr('المستلم:','Receiver:')}</strong> ${esc(o.receiverName)} (${esc(o.receiverPhone)})</span><span><strong>${fmtMoney(o.price)}</strong> • ${o.weight} ${tr('كجم','kg')}</span></div>
+      <div class="flex flex-wrap justify-between gap-2 text-sm"><span><strong>${tr('المستلم:','Receiver:')}</strong> ${esc(o.receiverName)} (${esc(o.receiverPhone)})</span><span><strong>${fmtMoney(o.price)}</strong> • ${o.weight} ${tr('كجم','kg')}${o.pricing && o.pricing.distanceKm != null ? ` • ${fmtNum(o.pricing.distanceKm)} ${tr('كم','km')}` : ''}</span></div>
+      ${renderOrderFareLines(o)}
       <div class="text-xs text-muted flex flex-wrap justify-between gap-2"><span>💳 ${t(o.paymentMethod)} ${o.transferRef?`(${esc(o.transferRef)})`:''}</span><span>${o.courierName ? `🛵 ${esc(o.courierName)} (${esc(o.courierPhone)})` : tr('في انتظار مندوب معتمد','Waiting for courier')}</span></div>
       ${renderProofStrip(o)}
       ${o.status === 'pending' ? `<div class="flex justify-end"><button class="btn btn-danger btn-sm" onclick="cancelOrder('${esc(o.id)}')">${tr('إلغاء الطلب','Cancel')}</button></div>` : ''}
@@ -631,14 +849,14 @@ function renderCourierDashboard() {
   const rejCount = orders.filter(o => o.status === 'pending' && rejectedOrderIds.includes(o.id)).length;
   const active = orders.filter(o => o.courierId === currentUser.id && ['accepted','picked_up','on_the_way'].includes(o.status));
   const history = orders.filter(o => o.courierId === currentUser.id && ['delivered','cancelled'].includes(o.status));
-  const comm = settings?.commissionPct ?? 15;
+  const comm = Number(settings?.pricing?.platformFlatFee ?? 8);
 
   return `
     <div class="kpi-grid">
       <div class="kpi-card lime"><span class="kpi-label">${tr('رصيد المحفظة','Wallet Balance')}</span><span class="kpi-value">${fmtMoney(currentUser.walletBalance)}</span><span class="kpi-sub">${tr('صافي أرباحك','Net share')}</span></div>
       <div class="kpi-card teal"><span class="kpi-label">${tr('رحلات متاحة','Available')}</span><span class="kpi-value">${avail.length}</span><span class="kpi-sub">${tr('جاهزة للقبول','Ready')}</span></div>
       <div class="kpi-card orange"><span class="kpi-label">${tr('رحلات نشطة','Active')}</span><span class="kpi-value">${active.length}</span><span class="kpi-sub">${tr('قيد التنفيذ','Ongoing')}</span></div>
-      <div class="kpi-card"><span class="kpi-label">${tr('نسبة العمولة','Commission')}</span><span class="kpi-value">${comm}%</span><span class="kpi-sub">${tr('المكتمل:','Done:')} ${currentUser.completedCount||0}</span></div>
+      <div class="kpi-card"><span class="kpi-label">${tr('رسوم تراسكو لكل طلب','Trasco fee per order')}</span><span class="kpi-value">${fmtMoney(comm)}</span><span class="kpi-sub">${tr('المكتمل:','Done:')} ${currentUser.completedCount||0}</span></div>
     </div>
     <div class="nav-tabs">
       <button class="nav-tab ${courierTab==='available'?'active':''}" onclick="courierTab='available';render();">🛵 ${tr('الرحلات المتاحة','Available')} <span class="count-badge">${avail.length}</span></button>
@@ -654,18 +872,20 @@ function renderCourierAvail(trips, rejCount, pct) {
   return `
     ${rejCount?`<div class="flex justify-end mb-2"><button class="btn btn-outline btn-sm" onclick="showRejectedTrips=!showRejectedTrips;render();">${showRejectedTrips?tr('إخفاء المرفوضة','Hide Rejected'):`${tr('إظهار المرفوضة','Show Rejected')} (${rejCount})`}</button></div>`:''}
     <div class="list-stack">${trips.map(o => {
-      const fee = Number((o.price*pct/100).toFixed(2)), net = Number((o.price-fee).toFixed(2));
+      const net = Number(o.courierShare ?? o.price);
+      const dist = (o.pricing && o.pricing.distanceKm != null)
+        ? `${fmtNum(o.pricing.distanceKm)} ${tr('كم','km')} • ${fmtNum(o.pricing.durationMin, 0)} ${tr('دقيقة','min')}` : '';
       return `<div class="shipment-card">
         <div class="shipment-head">
           <div class="flex items-center gap-2 flex-wrap"><span class="shipment-code">${esc(o.id)}</span><span class="badge badge-accepted">${getTypeInfo(o.type).icon} ${esc(typeLabel(o.type))}</span></div>
-          <span class="text-sm fw-800" style="color:var(--lime);">${tr('صافي ربحك:','Net:')} ${fmtMoney(net)}</span>
+          <span class="text-sm fw-800" style="color:var(--lime);">${tr('أرباحك:','You earn:')} ${fmtMoney(net)}</span>
         </div>
         <div class="route-box">
           <div class="route-line"><span class="dot-from"></span><div><strong>${tr('من:','From:')}</strong> ${esc(o.pickupGov)} — ${esc(o.pickupAddress)}</div></div>
           <div class="route-line"><span class="dot-to"></span><div><strong>${tr('إلى:','To:')}</strong> ${esc(o.dropoffGov)} — ${esc(o.dropoffAddress)}</div></div>
         </div>
         <div class="flex flex-wrap justify-between gap-2 text-sm text-muted">
-          <span>${o.weight} ${tr('كجم','kg')} • ${fmtMoney(o.price)} (${pct}%: ${fmtMoney(fee)})</span>
+          <span>${o.weight} ${tr('كجم','kg')}${dist ? ' • ' + dist : ''} • ${tr('إجمالي الشحنة:','Order total:')} ${fmtMoney(o.price)}</span>
           <div class="flex gap-2">
             <button class="btn btn-outline btn-sm" onclick="rejectTrip('${esc(o.id)}')">${tr('رفض','Reject')}</button>
             <button class="btn btn-success btn-sm" onclick="acceptTrip('${esc(o.id)}')">✓ ${tr('قبول الرحلة','Accept')}</button>
@@ -780,7 +1000,7 @@ function renderAdminDashboard() {
 
   return `
     <div class="kpi-grid">
-      <div class="kpi-card lime"><span class="kpi-label">${tr('أرباح المنصة (العمولة)','Platform Earnings')}</span><span class="kpi-value">${fmtMoney(earn)}</span><span class="kpi-sub">${settings?.commissionPct||15}%</span></div>
+      <div class="kpi-card lime"><span class="kpi-label">${tr('أرباح المنصة (الرسوم)','Platform Earnings')}</span><span class="kpi-value">${fmtMoney(earn)}</span><span class="kpi-sub">${fmtMoney(settings?.pricing?.platformFlatFee ?? 8)} / ${tr('طلب','order')}</span></div>
       <div class="kpi-card teal"><span class="kpi-label">${tr('المبيعات المكتملة','Delivered Volume')}</span><span class="kpi-value">${fmtMoney(vol)}</span><span class="kpi-sub">${deliv.length} ${tr('شحنة','orders')}</span></div>
       <div class="kpi-card orange"><span class="kpi-label">${tr('مندوبون للمراجعة','Pending Couriers')}</span><span class="kpi-value">${pendC.length}</span><span class="kpi-sub">${tr('الإجمالي:','Total:')} ${couriers.length}</span></div>
       <div class="kpi-card"><span class="kpi-label">${tr('العملاء / النشطة','Clients / Active')}</span><span class="kpi-value">${clients.length} / ${active.length}</span><span class="kpi-sub">${tr('كل الشحنات:','Orders:')} ${adminData.orders.length}</span></div>
@@ -810,7 +1030,8 @@ function renderAdmOverview(pendC, active) {
       </div>
       <div class="card"><div class="card-header"><h3 class="card-title">${tr('ملخص المالية','Finance Summary')}</h3><button class="btn btn-outline btn-sm" onclick="adminTab='settings';render();">${tr('تعديل','Edit')}</button></div>
         <div class="list-stack" style="gap:0.5rem;">
-          <div class="pay-row"><span>${tr('نسبة العمولة','Commission %')}</span><strong>${settings?.commissionPct}%</strong></div>
+          <div class="pay-row"><span>${tr('رسوم تراسكو لكل طلب','Trasco fee per order')}</span><strong>${fmtMoney(settings?.pricing?.platformFlatFee ?? 8)}</strong></div>
+          <div class="pay-row"><span>${tr('سعر الكيلومتر','Price per km')}</span><strong>${fmtMoney(settings?.pricing?.perKm ?? 7)}</strong></div>
           <div class="pay-row"><span>${tr('فودافون كاش','Vodafone Cash')}</span><span class="pay-num">${esc(settings?.vodafoneCash)}</span></div>
           <div class="pay-row"><span>InstaPay</span><span class="pay-num">${esc(settings?.instapay)}</span></div>
           <div class="pay-row"><span>${tr('الشحنات النشطة','Active')}</span><strong>${active.length}</strong></div>
@@ -894,10 +1115,10 @@ function renderAdmClients(clients) {
 
 function renderAdmSettings() {
   const s = settings;
+  const pr = s.pricing || {};
   return `<div class="dash-grid cols-2">
-    <div class="card"><div class="card-header"><h3 class="card-title">💰 ${tr('العمولة وحسابات التحويل','Commission & Wallets')}</h3></div>
+    <div class="card"><div class="card-header"><h3 class="card-title">💰 ${tr('حسابات التحويل','Payout Accounts')}</h3></div>
       <form onsubmit="saveFinance(event)" class="form-grid">
-        <div class="form-group"><label class="form-label">${tr('نسبة العمولة (%)','Commission %')}</label><input id="set-comm" type="number" min="0" max="60" step="0.5" class="form-control" value="${s.commissionPct}" /></div>
         <div class="form-group"><label class="form-label">${tr('رقم فودافون كاش / المحفظة','Vodafone Cash')}</label><input id="set-vf" class="form-control" dir="ltr" value="${esc(s.vodafoneCash)}" required /></div>
         <div class="form-group"><label class="form-label">${tr('حساب إنستاباي (InstaPay)','InstaPay')}</label><input id="set-ip" class="form-control" dir="ltr" value="${esc(s.instapay)}" required /></div>
         <div class="form-group"><label class="form-label">${tr('اسم صاحب الحساب','Account Holder')}</label><input id="set-holder" class="form-control" value="${esc(s.walletHolder)}" required /></div>
@@ -909,14 +1130,29 @@ function renderAdmSettings() {
       </form>
     </div>
 
-    <div class="card"><div class="card-header"><h3 class="card-title">🎨 ${tr('شعار الشركة والأسعار','Logo & Rates')}</h3></div>
+    <div class="card"><div class="card-header"><h3 class="card-title">🎨 ${tr('شعار الشركة','Company Logo')}</h3></div>
       <div class="logo-editor-box mb-3">
         <img src="${esc(s.logoUrl||'/assets/logo.jpg')}" />
         <div><div class="fw-700 text-sm mb-2">${tr('شعار Trasco Express','Company Logo')}</div><div class="flex gap-2 flex-wrap"><label class="btn btn-primary btn-sm" style="cursor:pointer;">📤 ${tr('رفع شعار','Upload')}<input type="file" accept="image/*" class="hidden" onchange="uploadLogo(this)" /></label><button type="button" class="btn btn-outline btn-sm" onclick="resetLogo()">${tr('استعادة','Reset')}</button></div></div>
       </div>
-      <form onsubmit="saveRates(event)" class="form-grid">
-        ${Object.values(s.shipmentTypes).map(tp=>`<div class="pay-row"><span class="text-xs fw-700">${tp.icon} ${lang==='ar'?esc(tp.ar):esc(tp.en)}</span><div class="flex gap-1"><input id="rb-${tp.id}" type="number" class="form-control" style="width:74px;padding:0.3rem;" value="${tp.basePrice}" /><input id="rk-${tp.id}" type="number" class="form-control" style="width:60px;padding:0.3rem;" value="${tp.perKg}" /></div></div>`).join('')}
-        <button type="submit" class="btn btn-teal w-full">${tr('تحديث الأسعار','Update Rates')}</button>
+      <div class="text-xs text-muted">${tr('الأسعار كلها في بطاقة «تسعير المسافة» بالجوار.','All fares live in the distance pricing card next to this one.')}</div>
+    </div>
+
+    <div class="card" style="grid-column:1/-1;">
+      <div class="card-header"><h3 class="card-title">💵 ${tr('تسعير المسافة','Distance Pricing')}</h3><span class="badge badge-approved">${tr('يُطبَّق على الطلبات الجديدة فقط','New orders only')}</span></div>
+      <form onsubmit="savePricing(event)" class="form-grid cols-2">
+        <div class="form-group"><label class="form-label">${tr('الأجرة الأساسية (ج.م)','Base fare (EGP)')}</label><input id="pr-base" type="number" min="0" step="0.5" class="form-control" value="${pr.baseFare}" required /></div>
+        <div class="form-group"><label class="form-label">${tr('سعر الكيلومتر (ج.م)','Price per km (EGP)')}</label><input id="pr-km" type="number" min="0" step="0.25" class="form-control" value="${pr.perKm}" required /></div>
+        <div class="form-group"><label class="form-label">${tr('سعر الدقيقة (ج.م)','Price per minute (EGP)')}</label><input id="pr-min" type="number" min="0" step="0.25" class="form-control" value="${pr.perMin}" required /></div>
+        <div class="form-group"><label class="form-label">${tr('الحد الأدنى للأجرة (ج.م)','Minimum fare (EGP)')}</label><input id="pr-minfare" type="number" min="0" step="0.5" class="form-control" value="${pr.minFare}" required /></div>
+        <div class="form-group"><label class="form-label">${tr('حد الوزن الثقيل (كجم)','Heavy weight threshold (kg)')}</label><input id="pr-heavykg" type="number" min="0" step="0.5" class="form-control" value="${pr.heavyThresholdKg}" required /></div>
+        <div class="form-group"><label class="form-label">${tr('رسوم الوزن الثقيل (ج.م)','Heavy surcharge (EGP)')}</label><input id="pr-heavy" type="number" min="0" step="0.5" class="form-control" value="${pr.heavySurcharge}" required /></div>
+        <div class="form-group"><label class="form-label">${tr('رسوم تراسكو لكل طلب (ج.م)','Trasco fee per order (EGP)')}</label><input id="pr-fee" type="number" min="0" step="0.5" class="form-control" value="${pr.platformFlatFee}" required /></div>
+        <div class="form-group"><label class="form-label">${tr('معامل تصحيح وقت الطريق','Drive-time factor')}</label><input id="pr-durfactor" type="number" min="0.5" max="5" step="0.05" class="form-control" value="${pr.durationFactor ?? 1}" required /></div>
+        <div class="form-group"><label class="form-label">${tr('معامل تقدير المسافة عند تعذر الطريق','Road factor (fallback)')}</label><input id="pr-roadfactor" type="number" min="1" max="3" step="0.05" class="form-control" value="${pr.roadFactor}" required /></div>
+        <div class="form-group" style="grid-column:1/-1;"><label class="form-label">${tr('خدمة حساب المسارات (OSRM)','Routing service URL (OSRM)')}</label><input id="pr-route-url" class="form-control" dir="ltr" value="${esc(pr.routingUrl||'')}" /></div>
+        <div class="text-xs text-muted" style="grid-column:1/-1;">${tr('السعر = الأساسية + (كم × سعر الكيلومتر) + (دقائق × سعر الدقيقة)، ولا يقل عن الحد الأدنى، ثم تُضاف رسوم الوزن الثقيل. التغيير لا يمس أي طلب سابق.','Fare = base + (km × per km) + (minutes × per minute), never below the minimum, then the heavy surcharge is added. Changes never affect existing orders.')}</div>
+        <button type="submit" class="btn btn-teal w-full" style="grid-column:1/-1;">${tr('حفظ التسعير','Save Pricing')}</button>
       </form>
     </div>
   </div>`;
@@ -924,17 +1160,32 @@ function renderAdmSettings() {
 async function saveFinance(e) {
   e.preventDefault();
   try {
-    await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ commissionPct: Number(document.getElementById('set-comm').value), vodafoneCash: document.getElementById('set-vf').value.trim(), instapay: document.getElementById('set-ip').value.trim(), walletHolder: document.getElementById('set-holder').value.trim() }) });
+    await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ vodafoneCash: document.getElementById('set-vf').value.trim(), instapay: document.getElementById('set-ip').value.trim(), walletHolder: document.getElementById('set-holder').value.trim() }) });
     await refreshData(); showToast(tr('تم حفظ الإعدادات على الخادم!','Saved to server!'),'success');
   } catch (err) { showToast(err.message,'error'); }
 }
-async function saveRates(e) {
+async function savePricing(e) {
   e.preventDefault();
-  const next = JSON.parse(JSON.stringify(settings.shipmentTypes));
-  Object.keys(next).forEach(id => { next[id].basePrice = Number(document.getElementById('rb-'+id).value)||0; next[id].perKg = Number(document.getElementById('rk-'+id).value)||0; });
-  try { await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ shipmentTypes: next }) }); await refreshData(); showToast(tr('تم تحديث الأسعار!','Rates updated!'),'success'); }
-  catch (err) { showToast(err.message,'error'); }
+  const num = id => Number(document.getElementById(id).value) || 0;
+  const pricing = {
+    baseFare: num('pr-base'),
+    perKm: num('pr-km'),
+    perMin: num('pr-min'),
+    minFare: num('pr-minfare'),
+    heavyThresholdKg: num('pr-heavykg'),
+    heavySurcharge: num('pr-heavy'),
+    platformFlatFee: num('pr-fee'),
+    durationFactor: num('pr-durfactor') || 1,
+    roadFactor: num('pr-roadfactor') || 1.35,
+    routingUrl: document.getElementById('pr-route-url').value.trim()
+  };
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ pricing }) });
+    await refreshData();
+    showToast(tr('تم حفظ التسعير — الطلبات الجديدة فقط','Pricing saved — applies to new orders only'),'success');
+  } catch (err) { showToast(err.message,'error'); }
 }
+async function saveRatesLegacyRemoved() {}
 async function uploadLogo(input) {
   if (!input.files?.[0]) return;
   try { const logo = await readImageAsDataUrl(input.files[0], 300, 0.85); await api('/api/admin/logo', { method: 'POST', body: JSON.stringify({ logo }) }); await refreshData(); showToast(tr('تم تغيير الشعار!','Logo updated!'),'success'); }
@@ -994,7 +1245,12 @@ function render() {
   else if (currentScreen === 'client') m.innerHTML = renderClientDashboard();
   else if (currentScreen === 'courier') m.innerHTML = renderCourierDashboard();
   else if (currentScreen === 'admin') m.innerHTML = renderAdminDashboard();
-  if (currentScreen === 'client' && clientTab === 'new') updateLivePrice();
+  if (currentScreen === 'client' && clientTab === 'new') {
+    mountOrderPicker();
+    renderPinStatus();
+    updatePinButtons();
+    renderQuote(lastQuote);
+  }
   if (currentScreen === 'client') mountClientMaps();
 }
 
