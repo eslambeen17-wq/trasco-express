@@ -1328,3 +1328,56 @@ tr:last-child td {
   border: 2px solid var(--border-strong);
   background: #fff;
 }
+
+/* ---- Support chat widget ---- */
+#support-widget { position: fixed; inset-inline-end: 18px; bottom: 18px; z-index: 4000; }
+.sup-fab {
+  width: 54px; height: 54px; border-radius: 50%; border: none; cursor: pointer;
+  background: var(--teal); color: #fff; font-size: 22px; line-height: 1;
+  box-shadow: 0 8px 22px rgba(18, 31, 56, 0.24); display: grid; place-items: center;
+}
+.sup-fab:hover { background: var(--navy); }
+.sup-panel {
+  position: absolute; inset-inline-end: 0; bottom: 66px; width: 340px; max-width: calc(100vw - 32px);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+  box-shadow: 0 18px 44px rgba(18, 31, 56, 0.22); overflow: hidden; display: flex; flex-direction: column;
+}
+.sup-head {
+  display: flex; align-items: center; justify-content: space-between;
+  background: var(--navy); color: #fff; padding: 0.7rem 0.9rem; font-weight: 700; font-size: 0.95rem;
+}
+.sup-x { background: transparent; border: none; color: #fff; font-size: 1rem; cursor: pointer; }
+.sup-body { padding: 0.75rem; height: 300px; overflow-y: auto; background: var(--surface-alt); display: flex; flex-direction: column; gap: 0.5rem; }
+.sup-row { display: flex; }
+.sup-row.me { justify-content: flex-start; }
+.sup-row.bot { justify-content: flex-end; }
+.sup-bubble {
+  max-width: 85%; padding: 0.55rem 0.7rem; border-radius: 12px; font-size: 0.87rem; line-height: 1.55;
+  background: var(--surface); border: 1px solid var(--border); color: var(--text); white-space: normal;
+}
+.sup-row.me .sup-bubble { background: var(--teal-soft); border-color: #bfe3ea; }
+.sup-form { display: flex; gap: 0.4rem; padding: 0.55rem; border-top: 1px solid var(--border); background: var(--surface); }
+.sup-form .form-control { flex: 1; font-size: 0.85rem; }
+.sup-ticket {
+  border: none; border-top: 1px solid var(--border); background: var(--surface);
+  color: var(--teal); font-size: 0.78rem; font-weight: 700; padding: 0.55rem; cursor: pointer;
+}
+.sup-ticket:hover { background: var(--teal-soft); }
+
+/* ---- Admin support tickets ---- */
+.ticket-list { display: flex; flex-direction: column; gap: 0.6rem; }
+.ticket-card { border: 1px solid var(--border); border-radius: 12px; padding: 0.7rem 0.85rem; background: var(--surface-alt); }
+.ticket-top { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.9rem; }
+.ticket-phone { color: var(--teal); font-weight: 700; text-decoration: none; }
+.ticket-badge {
+  font-size: 0.7rem; font-weight: 700; padding: 0.12rem 0.45rem; border-radius: 999px;
+  background: var(--teal-soft); color: var(--navy);
+}
+.ticket-cat { background: var(--orange-soft); color: var(--orange); }
+.ticket-msg { margin: 0.45rem 0; font-size: 0.88rem; line-height: 1.6; color: var(--text); }
+.ticket-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+
+@media (max-width: 520px) {
+  .sup-panel { width: calc(100vw - 24px); inset-inline-end: -6px; }
+  .sup-body { height: 52vh; }
+}

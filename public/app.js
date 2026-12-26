@@ -20,6 +20,8 @@ let orders = [];
 let rejectedOrderIds = [];
 let walletTx = [];
 let adminData = { users: [], orders: [], transactions: [] };
+let adminTickets = [];
+let adminOpenTickets = 0;
 
 let currentScreen = 'login';
 let clientTab = 'new';
@@ -217,6 +219,9 @@ async function refreshData(silent = false) {
       const data = await api('/api/admin/overview');
       adminData = { users: data.users, orders: data.orders, transactions: data.transactions };
       settings = data.settings;
+      const tk = await api('/api/admin/tickets?status=open').catch(() => ({ tickets: [], openCount: 0 }));
+      adminTickets = tk.tickets || [];
+      adminOpenTickets = tk.openCount || 0;
     } else if (currentUser.role === 'client') {
       const data = await api('/api/orders');
       orders = data.orders;
@@ -268,6 +273,13 @@ function logout() {
   orders = [];
   walletTx = [];
   adminData = { users: [], orders: [], transactions: [] };
+  adminTickets = [];
+  adminOpenTickets = 0;
+  supportMsgs = [];
+  supportLoaded = false;
+  supportOpen = false;
+  const supHost = document.getElementById('support-widget');
+  if (supHost) supHost.remove();
   stopSync();
   goScreen('login');
   showToast(tr('تم تسجيل الخروج', 'Logged out'));
@@ -1007,12 +1019,13 @@ function renderAdminDashboard() {
     </div>
     <div class="nav-tabs">
       <button class="nav-tab ${adminTab==='overview'?'active':''}" onclick="adminTab='overview';render();">📊 ${tr('نظرة عامة','Overview')}</button>
+      <button class="nav-tab ${adminTab==='support'?'active':''}" onclick="adminTab='support';render();">💬 ${tr('الدعم','Support')} ${adminOpenTickets?`<span class="count-badge">${adminOpenTickets}</span>`:''}</button>
       <button class="nav-tab ${adminTab==='couriers'?'active':''}" onclick="adminTab='couriers';render();">🛵 ${tr('المندوبين والتوثيق','Couriers')} ${pendC.length?`<span class="count-badge">${pendC.length}</span>`:''}</button>
       <button class="nav-tab ${adminTab==='orders'?'active':''}" onclick="adminTab='orders';render();">📦 ${tr('كل الشحنات','Shipments')}</button>
       <button class="nav-tab ${adminTab==='clients'?'active':''}" onclick="adminTab='clients';render();">👥 ${tr('العملاء','Clients')}</button>
       <button class="nav-tab ${adminTab==='settings'?'active':''}" onclick="adminTab='settings';render();">⚙️ ${tr('المالية والإعدادات','Settings')}</button>
     </div>
-    ${adminTab==='overview'?renderAdmOverview(pendC,active):adminTab==='couriers'?renderAdmCouriers(couriers):adminTab==='orders'?renderAdmOrders():adminTab==='clients'?renderAdmClients(clients):renderAdmSettings()}
+    ${adminTab==='overview'?renderAdmOverview(pendC,active):adminTab==='couriers'?renderAdmCouriers(couriers):adminTab==='orders'?renderAdmOrders():adminTab==='clients'?renderAdmClients(clients):adminTab==='support'?renderAdmSupport():renderAdmSettings()}
   `;
 }
 
@@ -1020,6 +1033,7 @@ function renderAdmOverview(pendC, active) {
   const types = Object.values(settings?.shipmentTypes || {});
   const maxTotal = Math.max(1, ...types.map(tp => adminData.orders.filter(o => o.type === tp.id && o.status !== 'cancelled').reduce((a,b) => a + b.price, 0)));
   return `
+    ${adminOpenTickets ? `<div class="alert-banner alert-warning"><div><strong>💬 ${tr(`يوجد ${adminOpenTickets} تذكرة دعم مفتوحة!`, `${adminOpenTickets} open support ticket(s)!`)}</strong></div><button class="btn btn-warning btn-sm" onclick="adminTab='support';render();">${tr('عرض التذاكر','View tickets')}</button></div>` : ''}
     ${pendC.length ? `<div class="alert-banner alert-warning"><div><strong>🔔 ${tr(`يوجد ${pendC.length} مندوب بانتظار المراجعة!`, `${pendC.length} courier(s) awaiting approval!`)}</strong></div><button class="btn btn-warning btn-sm" onclick="adminTab='couriers';adminCourierFilter='pending';render();">${tr('مراجعة الآن','Review Now')}</button></div>` : ''}
     <div class="dash-grid cols-2">
       <div class="card"><div class="card-header"><h3 class="card-title">${tr('الإيرادات حسب نوع الشحنة','Revenue by Type')}</h3></div>
@@ -1252,6 +1266,7 @@ function render() {
     renderQuote(lastQuote);
   }
   if (currentScreen === 'client') mountClientMaps();
+  mountSupportWidget();
 }
 
 // Boot
@@ -1270,3 +1285,138 @@ function render() {
   } catch (e) {}
   render();
 })();
+
+// ---- Support chat widget ----
+let supportOpen = false;
+let supportBusy = false;
+let supportLoaded = false;
+let supportMsgs = [];
+let supportEnabled = true;
+let supportRenderedLang = '';
+
+function mountSupportWidget() {
+  const host = document.getElementById('support-widget');
+  if (!currentUser || currentUser.role === 'admin') { if (host) host.remove(); return; }
+  if (!host) {
+    const div = document.createElement('div');
+    div.id = 'support-widget';
+    document.body.appendChild(div);
+    renderSupportWidget();
+  } else if (supportRenderedLang && supportRenderedLang !== lang) {
+    renderSupportWidget();
+  }
+  if (!supportLoaded) { supportLoaded = true; loadSupportHistory(); }
+}
+
+function renderSupportWidget() {
+  const host = document.getElementById('support-widget');
+  if (!host) return;
+  supportRenderedLang = lang;
+  const rows = supportMsgs.map(m => `<div class="sup-row ${m.role === 'user' ? 'me' : 'bot'}"><div class="sup-bubble">${esc(m.content).replace(/\n/g, '<br>')}</div></div>`).join('');
+  host.innerHTML = `
+    ${supportOpen ? `
+      <div class="sup-panel">
+        <div class="sup-head"><span style="display:inline-flex;align-items:center;gap:6px;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.9 9.9 0 0 1-4.2-1L3 20l1.2-4.3A8.4 8.4 0 0 1 3 11.5a8.4 8.4 0 0 1 9-8.4 8.4 8.4 0 0 1 9 8.4z"/></svg> ${tr('الدعم','Support')}</span><button class="sup-x" type="button" onclick="closeSupport()">✕</button></div>
+        <div class="sup-body" id="sup-body">${rows || `<div class="sup-row bot"><div class="sup-bubble">${tr('أهلاً! اسألني عن شحنتك أو عن تركيب التطبيق أو التسجيل كمندوب.','Hi! Ask me about your shipment, the app, or courier signup.')}</div></div>`}</div>
+        <form class="sup-form" onsubmit="sendSupport(event)">
+          <input id="sup-input" class="form-control" placeholder="${tr('اكتب رسالتك...','Type your message...')}" maxlength="800" autocomplete="off" />
+          <button class="btn btn-primary btn-sm" type="submit" ${supportBusy ? 'disabled' : ''}>${supportBusy ? '…' : tr('إرسال','Send')}</button>
+        </form>
+        <button class="sup-ticket" type="button" onclick="escalateSupport()">${tr('محتاج أكلم حد من الفريق','Talk to a human')}</button>
+      </div>` : ''}
+    <button class="sup-fab" type="button" onclick="toggleSupport()" aria-label="${tr('الدعم','Support')}"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.9 9.9 0 0 1-4.2-1L3 20l1.2-4.3A8.4 8.4 0 0 1 3 11.5a8.4 8.4 0 0 1 9-8.4 8.4 8.4 0 0 1 9 8.4z"/></svg></button>
+  `;
+  const body = document.getElementById('sup-body');
+  if (body) body.scrollTop = body.scrollHeight;
+}
+
+function toggleSupport() {
+  supportOpen = !supportOpen;
+  renderSupportWidget();
+  if (supportOpen) {
+    const input = document.getElementById('sup-input');
+    if (input) input.focus();
+  }
+}
+
+function closeSupport() {
+  supportOpen = false;
+  renderSupportWidget();
+}
+
+async function loadSupportHistory() {
+  try {
+    const data = await api('/api/support/history');
+    supportEnabled = data.enabled !== false;
+    supportMsgs = (data.messages || []).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content }));
+    renderSupportWidget();
+  } catch (err) { /* keep the widget quiet if history cannot load */ }
+}
+
+async function sendSupport(e) {
+  if (e) e.preventDefault();
+  const input = document.getElementById('sup-input');
+  const text = (input && input.value || '').trim();
+  if (!text || supportBusy) return;
+  supportMsgs.push({ role: 'user', content: text });
+  supportBusy = true;
+  renderSupportWidget();
+  try {
+    const data = await api('/api/support/chat', { method: 'POST', body: JSON.stringify({ message: text }) });
+    supportMsgs.push({ role: 'assistant', content: data.reply });
+  } catch (err) {
+    supportMsgs.push({ role: 'assistant', content: err.message || tr('حصل خطأ، جرّب تاني.','Something went wrong, try again.') });
+  }
+  supportBusy = false;
+  renderSupportWidget();
+  const box = document.getElementById('sup-body');
+  if (box) box.scrollTop = box.scrollHeight;
+}
+
+async function escalateSupport() {
+  if (supportBusy) return;
+  const lastUser = [...supportMsgs].reverse().find(m => m.role === 'user');
+  supportBusy = true;
+  renderSupportWidget();
+  try {
+    const data = await api('/api/support/ticket', {
+      method: 'POST',
+      body: JSON.stringify({ category: 'other', summary: lastUser ? lastUser.content : 'طلب تواصل من العميل' })
+    });
+    supportMsgs.push({ role: 'assistant', content: tr(`تمام، فتحت تذكرة رقم ${data.ticket.id}. حد من الفريق هيكلمك في أقرب وقت.`, `Done, ticket ${data.ticket.id} is open. Someone from the team will contact you shortly.`) });
+  } catch (err) {
+    supportMsgs.push({ role: 'assistant', content: err.message || tr('مش قادر أفتح تذكرة دلوقتي.','Could not open a ticket right now.') });
+  }
+  supportBusy = false;
+  renderSupportWidget();
+}
+
+function renderAdmSupport() {
+  if (!adminTickets.length) {
+    return `<div class="card"><div class="card-header"><h3 class="card-title">💬 ${tr('تذاكر الدعم','Support tickets')}</h3></div>
+      <p class="text-muted" style="padding:0.5rem 0;">${tr('مفيش تذاكر مفتوحة دلوقتي.','No open tickets right now.')}</p></div>`;
+  }
+  return `<div class="card"><div class="card-header"><h3 class="card-title">💬 ${tr('تذاكر الدعم المفتوحة','Open support tickets')}</h3><span class="text-muted">${adminTickets.length}</span></div>
+    <div class="ticket-list">${adminTickets.map(t => `
+      <div class="ticket-card">
+        <div class="ticket-top">
+          <strong>${esc(t.user_name || '—')}</strong>
+          ${t.user_phone ? `<a class="ticket-phone" href="tel:${esc(t.user_phone)}" dir="ltr">${esc(t.user_phone)}</a>` : ''}
+          ${t.order_id ? `<span class="ticket-badge">${esc(t.order_id)}</span>` : ''}
+          <span class="ticket-badge ticket-cat">${esc(t.category || 'other')}</span>
+        </div>
+        <div class="ticket-msg">${esc(t.summary || '')}</div>
+        <div class="ticket-foot">
+          <span class="text-xs text-muted">${esc(String(t.created_at || '').replace('T', ' ').slice(0, 16))}</span>
+          <button class="btn btn-outline btn-sm" onclick="closeTicket('${esc(t.id)}')">${tr('إغلاق التذكرة','Close ticket')}</button>
+        </div>
+      </div>`).join('')}</div></div>`;
+}
+
+async function closeTicket(id) {
+  try {
+    await api(`/api/admin/tickets/${encodeURIComponent(id)}/close`, { method: 'POST' });
+    showToast(tr('تم إغلاق التذكرة','Ticket closed'), 'success');
+    await refreshData(true);
+  } catch (err) { showToast(err.message, 'error'); }
+}
