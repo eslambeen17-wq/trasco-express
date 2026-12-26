@@ -324,13 +324,6 @@ function seedIfEmpty() {
 }
 seedIfEmpty();
 
-// TEMPORARY one-off cleanup (removed right after it runs): drop the verification
-// account created while checking the drive-time factor.
-try {
-  const removed = db.prepare("DELETE FROM users WHERE phone = '01099999002' AND role = 'client'").run();
-  if (removed.changes) console.log('[TRASCO] cleanup: removed leftover test client 01099999002');
-} catch (e) { console.warn('[TRASCO] cleanup skipped:', e.message); }
-
 // ---- Helpers ----
 function sanitizeUser(u) {
   if (!u) return null;
