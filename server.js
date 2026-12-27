@@ -361,19 +361,6 @@ function seedIfEmpty() {
 }
 seedIfEmpty();
 
-// TEMPORARY one-off cleanup (removed right after it runs): drop the two verification
-// clients, their support threads and tickets, and the admin's own test messages.
-try {
-  const ids = db.prepare("SELECT id FROM users WHERE phone IN ('01099999004','01099999005')").all().map(r => r.id);
-  for (const id of ids) {
-    db.prepare('DELETE FROM support_messages WHERE user_id = ?').run(id);
-    db.prepare('DELETE FROM support_tickets WHERE user_id = ?').run(id);
-    db.prepare('DELETE FROM users WHERE id = ?').run(id);
-  }
-  db.prepare("DELETE FROM support_messages WHERE user_id = 'admin-1'").run();
-  console.log('[TRASCO] cleanup: removed', ids.length, 'test clients and their support data');
-} catch (e) { console.warn('[TRASCO] cleanup skipped:', e.message); }
-
 // ---- Helpers ----
 function sanitizeUser(u) {
   if (!u) return null;
@@ -852,6 +839,20 @@ async function callCloudflareSupport(messages) {
     console.warn('[TRASCO] support fallback unreachable:', err.message);
     return null;
   }
+}
+
+// Models sometimes answer with markdown (**bold**), inline code or zero-width
+// characters. The widget renders plain text, so strip them before the reply is
+// stored and returned; otherwise clients see garbled text.
+function cleanSupportText(value) {
+  return String(value || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '')
+    .replace(/\*\*/g, '')
+    .replace(/`/g, '')
+    .replace(/^\s*#+\s*/gm, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+([،.؟!:])/g, '$1')
+    .trim();
 }
 
 async function supportReply(me, userText, settings) {
@@ -1374,8 +1375,9 @@ const server = http.createServer(async (req, res) => {
           db.prepare('INSERT INTO support_messages (user_id, role, content, created_at) VALUES (?, ?, ?, ?)').run(me.id, 'assistant', fallback, new Date().toISOString());
           return sendJson(res, 200, { reply: fallback, ticketId: t.id, degraded: true });
         }
-        db.prepare('INSERT INTO support_messages (user_id, role, content, created_at) VALUES (?, ?, ?, ?)').run(me.id, 'assistant', out.reply, new Date().toISOString());
-        return sendJson(res, 200, { reply: out.reply, ticketId: out.ticketId || null });
+        const replyText = cleanSupportText(out.reply) || out.reply;
+        db.prepare('INSERT INTO support_messages (user_id, role, content, created_at) VALUES (?, ?, ?, ?)').run(me.id, 'assistant', replyText, new Date().toISOString());
+        return sendJson(res, 200, { reply: replyText, ticketId: out.ticketId || null });
       }
 
       if (pathname === '/api/support/ticket' && method === 'POST') {
