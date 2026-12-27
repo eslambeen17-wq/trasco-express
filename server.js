@@ -289,7 +289,7 @@ function getAllSettings() {
     commissionPct: Number(getSetting('commissionPct', 15)),
     vodafoneCash: String(getSetting('vodafoneCash', '01012345678')),
     walletHolder: String(getSetting('walletHolder', 'تراسكو إكسبريس - Trasco Express')),
-    instapay: String(getSetting('instapay', 'trascoexpress@instapay')),
+    instapay: String(getSetting('instapay', '')),
     interGovSurcharge: Number(getSetting('interGovSurcharge', 35)),
     logoUrl: String(getSetting('logoUrl', '/assets/logo.jpg')),
     shipmentTypes: getSetting('shipmentTypes', DEFAULT_SHIPMENT_TYPES),
@@ -318,7 +318,7 @@ function seedIfEmpty() {
   setSetting('commissionPct', 15);
   setSetting('vodafoneCash', '01012345678');
   setSetting('walletHolder', 'تراسكو إكسبريس - Trasco Express');
-  setSetting('instapay', 'trascoexpress@instapay');
+  setSetting('instapay', '');
   setSetting('interGovSurcharge', 35);
   setSetting('logoUrl', '/assets/logo.jpg');
   setSetting('shipmentTypes', DEFAULT_SHIPMENT_TYPES);
@@ -724,7 +724,7 @@ function buildSupportSystemPrompt(me, settings) {
     'أنواع الشحن:',
     typeLines,
     `حساب السعر: ${p.baseFare} جنيه أساسي + ${p.perKm} جنيه لكل كيلومتر + ${p.perMin} جنيه لكل دقيقة + ${p.heavyPerKg} جنيه لكل كيلو فوق ${p.heavyThresholdKg} كجم، والحد الأدنى ${p.minFare} جنيه. السعر النهائي بيظهر في شاشة الطلب بعد ما العميل يحدد نقطة الاستلام والتسليم على الخريطة، وبيتثبت وقت إنشاء الطلب. متحسبش انت إجمالي ومتقولش أي رقم مش جاي من نتيجة أداة.`,
-    `الدفع: كاش عند التسليم، أو فودافون كاش على ${settings.vodafoneCash} (باسم ${settings.walletHolder})، أو إنستاباي على ${settings.instapay}.`,
+    `الدفع: كاش عند التسليم، أو فودافون كاش على ${settings.vodafoneCash} (باسم ${settings.walletHolder}).`,
     'تركيب التطبيق: من كروم على الأندرويد: قائمة النقط التلاتة ثم "إضافة إلى الشاشة الرئيسية". على الآيفون من سفاري: زر المشاركة ثم "إضافة إلى الشاشة الرئيسية". التطبيق شغال من المتصفح ومش محتاج تحميل من متجر.',
     'التسجيل كمندوب: من شاشة التسجيل اختار "مندوب"، واكتب الاسم والموبايل وكلمة المرور ونوع المركبة ورقم اللوحة، وارفع 5 صور: سيلفي، بطاقة الرقم القومي، رخصة القيادة، صورة المركبة، ورخصة المركبة. بعدها الحساب يبقى "قيد المراجعة" لحد ما الإدارة توافق، ولو اترفض يقدر يرفع المستندات تاني من نفس الحساب.',
     '',
@@ -1175,7 +1175,7 @@ const server = http.createServer(async (req, res) => {
         const count = db.prepare('SELECT COUNT(*) AS c FROM orders').get().c;
         const id = `TRX-${1001 + count}-${crypto.randomInt(10, 99)}`;
         const ts = nowStamp();
-        const payMethod = ['vodafone_cash', 'instapay', 'cash'].includes(b.paymentMethod) ? b.paymentMethod : 'cash';
+        const payMethod = ['vodafone_cash', 'cash'].includes(b.paymentMethod) ? b.paymentMethod : 'cash';
 
         db.prepare(`
           INSERT INTO orders (id, client_id, courier_id, type, pickup_gov, pickup_address, dropoff_gov, dropoff_address, details, weight, notes, receiver_name, receiver_phone, payment_method, transfer_ref, price, commission_pct, commission_amount, courier_share, status, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, distance_km, duration_min, pricing_basis, base_fare, distance_fee, time_fee, heavy_fee, min_adjust, created_at, updated_at)
@@ -1452,7 +1452,7 @@ const server = http.createServer(async (req, res) => {
           const b = await readJsonBody(req);
           if (b.commissionPct !== undefined) setSetting('commissionPct', Math.max(0, Math.min(60, Number(b.commissionPct) || 0)));
           if (b.vodafoneCash !== undefined) setSetting('vodafoneCash', String(b.vodafoneCash).trim());
-          if (b.instapay !== undefined) setSetting('instapay', String(b.instapay).trim());
+          if (b.instapay !== undefined) setSetting('instapay', '');
           if (b.walletHolder !== undefined) setSetting('walletHolder', String(b.walletHolder).trim());
           if (b.interGovSurcharge !== undefined) setSetting('interGovSurcharge', Math.max(0, Number(b.interGovSurcharge) || 0));
           if (b.shipmentTypes && typeof b.shipmentTypes === 'object') setSetting('shipmentTypes', b.shipmentTypes);
