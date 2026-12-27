@@ -361,13 +361,6 @@ function seedIfEmpty() {
 }
 seedIfEmpty();
 
-// TEMPORARY one-off cleanup (removed right after it runs): drop the account used
-// to check the payment box on the live order form.
-try {
-  const removed = db.prepare("DELETE FROM users WHERE phone = '01099999003' AND role = 'client'").run();
-  if (removed.changes) console.log('[TRASCO] cleanup: removed test client 01099999003');
-} catch (e) { console.warn('[TRASCO] cleanup skipped:', e.message); }
-
 // ---- Helpers ----
 function sanitizeUser(u) {
   if (!u) return null;
