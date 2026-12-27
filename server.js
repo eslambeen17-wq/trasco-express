@@ -361,6 +361,19 @@ function seedIfEmpty() {
 }
 seedIfEmpty();
 
+// TEMPORARY one-off cleanup (removed right after it runs): drop the two verification
+// clients, their support threads and tickets, and the admin's own test messages.
+try {
+  const ids = db.prepare("SELECT id FROM users WHERE phone IN ('01099999004','01099999005')").all().map(r => r.id);
+  for (const id of ids) {
+    db.prepare('DELETE FROM support_messages WHERE user_id = ?').run(id);
+    db.prepare('DELETE FROM support_tickets WHERE user_id = ?').run(id);
+    db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  }
+  db.prepare("DELETE FROM support_messages WHERE user_id = 'admin-1'").run();
+  console.log('[TRASCO] cleanup: removed', ids.length, 'test clients and their support data');
+} catch (e) { console.warn('[TRASCO] cleanup skipped:', e.message); }
+
 // ---- Helpers ----
 function sanitizeUser(u) {
   if (!u) return null;
