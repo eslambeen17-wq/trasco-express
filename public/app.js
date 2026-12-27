@@ -515,7 +515,6 @@ function renderPayBox() {
   return `<div class="pay-box">
     <div class="text-xs fw-700" style="color:var(--navy);">💳 ${tr('بيانات التحويل الرسمية المعتمدة من الإدارة:', 'Official Transfer Details:')}</div>
     <div class="pay-row"><div><div class="text-xs text-muted fw-600">${tr('فودافون كاش / محفظة', 'Vodafone Cash / Wallet')}</div><div class="pay-num">${esc(settings.vodafoneCash)}</div></div><button type="button" class="btn btn-outline btn-sm" onclick="copyText('${esc(settings.vodafoneCash)}')">${tr('نسخ','Copy')}</button></div>
-    <div class="pay-row"><div><div class="text-xs text-muted fw-600">InstaPay</div><div class="pay-num">${esc(settings.instapay)}</div></div><button type="button" class="btn btn-outline btn-sm" onclick="copyText('${esc(settings.instapay)}')">${tr('نسخ','Copy')}</button></div>
     <div class="text-xs text-muted">${tr('باسم:', 'Holder:')} <strong>${esc(settings.walletHolder)}</strong></div>
   </div>`;
 }
@@ -558,7 +557,7 @@ function renderClientNewOrderForm() {
         <div class="form-group"><label class="form-label">${tr('اسم المستلم *','Receiver Name *')}</label><input id="no-rname" class="form-control" required /></div>
         <div class="form-group"><label class="form-label">${tr('هاتف المستلم *','Receiver Phone *')}</label><input id="no-rphone" class="form-control" required placeholder="01XXXXXXXXX" /></div>
         <div class="form-group"><label class="form-label">${tr('الوزن (كجم) *','Weight (kg) *')}</label><input id="no-weight" type="number" min="0.5" step="0.5" value="2" class="form-control" required oninput="refreshQuote()" /></div>
-        <div class="form-group"><label class="form-label">${tr('طريقة الدفع','Payment Method')}</label><select id="no-pay" class="form-control" onchange="newOrderPayMethod=this.value;document.getElementById('pay-wrap').classList.toggle('hidden',this.value==='cash');"><option value="vodafone_cash" ${newOrderPayMethod==='vodafone_cash'?'selected':''}>${t('vodafone_cash')}</option><option value="instapay" ${newOrderPayMethod==='instapay'?'selected':''}>${t('instapay')}</option><option value="cash" ${newOrderPayMethod==='cash'?'selected':''}>${t('cash')}</option></select></div>
+        <div class="form-group"><label class="form-label">${tr('طريقة الدفع','Payment Method')}</label><select id="no-pay" class="form-control" onchange="newOrderPayMethod=this.value;document.getElementById('pay-wrap').classList.toggle('hidden',this.value==='cash');"><option value="vodafone_cash" ${newOrderPayMethod==='vodafone_cash'?'selected':''}>${t('vodafone_cash')}</option><option value="cash" ${newOrderPayMethod==='cash'?'selected':''}>${t('cash')}</option></select></div>
       </div>
 
       <div class="card" style="box-shadow:none;border:1px dashed var(--border);">
@@ -1043,7 +1042,6 @@ function renderAdmOverview(pendC, active) {
           <div class="pay-row"><span>${tr('رسوم تراسكو لكل طلب','Trasco fee per order')}</span><strong>${fmtMoney(settings?.pricing?.platformFlatFee ?? 8)}</strong></div>
           <div class="pay-row"><span>${tr('سعر الكيلومتر','Price per km')}</span><strong>${fmtMoney(settings?.pricing?.perKm ?? 7)}</strong></div>
           <div class="pay-row"><span>${tr('فودافون كاش','Vodafone Cash')}</span><span class="pay-num">${esc(settings?.vodafoneCash)}</span></div>
-          <div class="pay-row"><span>InstaPay</span><span class="pay-num">${esc(settings?.instapay)}</span></div>
           <div class="pay-row"><span>${tr('الشحنات النشطة','Active')}</span><strong>${active.length}</strong></div>
         </div>
       </div>
@@ -1130,7 +1128,6 @@ function renderAdmSettings() {
     <div class="card"><div class="card-header"><h3 class="card-title">💰 ${tr('حسابات التحويل','Payout Accounts')}</h3></div>
       <form onsubmit="saveFinance(event)" class="form-grid">
         <div class="form-group"><label class="form-label">${tr('رقم فودافون كاش / المحفظة','Vodafone Cash')}</label><input id="set-vf" class="form-control" dir="ltr" value="${esc(s.vodafoneCash)}" required /></div>
-        <div class="form-group"><label class="form-label">${tr('حساب إنستاباي (InstaPay)','InstaPay')}</label><input id="set-ip" class="form-control" dir="ltr" value="${esc(s.instapay)}" required /></div>
         <div class="form-group"><label class="form-label">${tr('اسم صاحب الحساب','Account Holder')}</label><input id="set-holder" class="form-control" value="${esc(s.walletHolder)}" required /></div>
         <button type="submit" class="btn btn-success w-full">${tr('حفظ على الخادم','Save to Server')}</button>
       </form>
@@ -1174,7 +1171,7 @@ function renderAdmSettings() {
 async function saveFinance(e) {
   e.preventDefault();
   try {
-    await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ vodafoneCash: document.getElementById('set-vf').value.trim(), instapay: document.getElementById('set-ip').value.trim(), walletHolder: document.getElementById('set-holder').value.trim() }) });
+    await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ vodafoneCash: document.getElementById('set-vf').value.trim(), walletHolder: document.getElementById('set-holder').value.trim() }) });
     await refreshData(); showToast(tr('تم حفظ الإعدادات على الخادم!','Saved to server!'),'success');
   } catch (err) { showToast(err.message,'error'); }
 }
