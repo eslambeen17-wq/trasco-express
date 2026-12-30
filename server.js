@@ -6,7 +6,6 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const zlib = require('node:zlib');
 const { DatabaseSync } = require('node:sqlite');
 
 const PORT = Number(process.env.PORT || 3000);
@@ -268,29 +267,6 @@ ensureColumn('orders', 'time_fee', 'REAL');
 ensureColumn('orders', 'heavy_fee', 'REAL');
 ensureColumn('orders', 'min_adjust', 'REAL');
 
-// Courier-app fields: the item the courier has to bring back from the customer, and the
-// outcome a courier records when a delivery cannot happen. Additive, no backfill.
-ensureColumn('orders', 'return_item', "TEXT DEFAULT ''");
-ensureColumn('orders', 'fail_reason', "TEXT DEFAULT ''");
-ensureColumn('orders', 'fail_note', "TEXT DEFAULT ''");
-ensureColumn('orders', 'failed_at', 'TEXT');
-ensureColumn('orders', 'returned_at', 'TEXT');
-// The place a delivery was closed at is the shipment's own destination address, copied here
-// when the courier closes it. Never the courier's phone position.
-ensureColumn('orders', 'delivery_address', 'TEXT');
-
-// One-tap outcomes a courier can record when the customer is not reachable.
-// Codes are stored on the order; labels are what the courier app shows.
-const FAIL_REASONS = [
-  ['wrong_order', 'الاوردر غلط'],
-  ['not_as_photo', 'غير اللي في الصورة'],
-  ['mismatch', 'غير مطابق'],
-  ['customer_absent', 'العميل مش موجود'],
-  ['customer_unavailable', 'غير متاح'],
-  ['customer_cancelled', 'العميل كنسل الاوردر'],
-  ['cancel', 'كنسل']
-];
-
 function nowStamp() {
   const d = new Date();
   const p = (n) => String(n).padStart(2, '0');
@@ -488,13 +464,7 @@ function mapOrder(o) {
       ? { lat: Number(o.last_lat), lng: Number(o.last_lng), at: o.location_at || null }
       : null,
     createdAt: o.created_at,
-    updatedAt: o.updated_at,
-    returnItem: o.return_item || '',
-    failReason: o.fail_reason || '',
-    failNote: o.fail_note || '',
-    failedAt: o.failed_at || null,
-    returnedAt: o.returned_at || null,
-    deliveryAddress: o.delivery_address || ''
+    updatedAt: o.updated_at
   };
 }
 
@@ -516,47 +486,6 @@ function redactOrderForCourier(order) {
     details: '',
     pickupAddress: addressArea(order.pickupAddress),
     dropoffAddress: addressArea(order.dropoffAddress)
-  };
-}
-
-// The courier app payloads. Everything the work screen needs and nothing else:
-// no pricing breakdown, no photo lists, no client data.
-function courierJob(o) {
-  return {
-    id: o.id,
-    st: o.status,
-    nm: o.receiver_name || '',
-    ph: o.receiver_phone || '',
-    gv: o.dropoff_gov || '',
-    ad: o.dropoff_address || '',
-    fg: o.pickup_gov || '',
-    fa: o.pickup_address || '',
-    what: o.details || '',
-    ret: o.return_item || '',
-    nt: o.notes || '',
-    pay: o.payment_method || '',
-    price: Number(o.price || 0),
-    net: Number(o.courier_share || 0),
-    kg: Number(o.weight || 0),
-    pt: (o.dropoff_lat != null && o.dropoff_lng != null) ? [Number(o.dropoff_lat), Number(o.dropoff_lng)] : null,
-    pp: (o.pickup_lat != null && o.pickup_lng != null) ? [Number(o.pickup_lat), Number(o.pickup_lng)] : null,
-    fr: o.fail_reason || '',
-    at: o.updated_at || o.created_at || ''
-  };
-}
-
-function courierPreview(o, typeLabel) {
-  return {
-    id: o.id,
-    st: o.status,
-    tp: typeLabel || '',
-    fg: o.pickup_gov || '',
-    fa: addressArea(o.pickup_address),
-    gv: o.dropoff_gov || '',
-    ad: addressArea(o.dropoff_address),
-    net: Number(o.courier_share || 0),
-    kg: Number(o.weight || 0),
-    km: o.distance_km == null ? null : Number(o.distance_km)
   };
 }
 
@@ -689,9 +618,7 @@ const SUPPORT_STATUS_AR = {
   picked_up: 'تم الاستلام، الشحنة مع المندوب',
   on_the_way: 'في الطريق للتسليم',
   delivered: 'تم التسليم',
-  cancelled: 'ملغي',
-  failed: 'تسليم متعذر، الشحنة راجعة',
-  returned: 'رجع الشحنة للمكتب'
+  cancelled: 'ملغي'
 };
 
 const SUPPORT_TOOLS = [
@@ -1066,21 +993,6 @@ function serveStaticFile(res, baseDir, relPath) {
   return true;
 }
 
-// ---- Lightweight courier app page (/c) ----
-// One small HTML file with inline CSS and JS: no fonts, no images, no framework.
-// Compressed once at startup and served from memory.
-const COURIER_PAGE_FILE = path.join(PUBLIC_DIR, 'c.html');
-let courierPageCache = null;
-function courierPage(req) {
-  if (!courierPageCache) {
-    if (!fs.existsSync(COURIER_PAGE_FILE)) return null;
-    const html = fs.readFileSync(COURIER_PAGE_FILE);
-    courierPageCache = { plain: html, gzip: zlib.gzipSync(html, { level: 9 }) };
-  }
-  const wantsGzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
-  return wantsGzip ? courierPageCache.gzip : courierPageCache.plain;
-}
-
 // ---- HTTP Request Router ----
 const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -1096,22 +1008,6 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(204);
       res.end();
       return;
-    }
-
-    // Lightweight courier app (single page, gzipped, no assets)
-    if ((pathname === '/c' || pathname === '/c/') && method === 'GET') {
-      const page = courierPage(req);
-      if (page) {
-        const gz = /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          ...(gz ? { 'Content-Encoding': 'gzip' } : {}),
-          'Content-Length': page.length,
-          'Cache-Control': 'no-cache',
-          Vary: 'Accept-Encoding'
-        });
-        return res.end(page);
-      }
     }
 
     // Serve uploaded images safely
@@ -1223,65 +1119,6 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { user: sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(me.id)) });
       }
 
-      // ---- Courier app: one small payload for the whole work screen ----
-      if (pathname === '/api/courier/feed' && method === 'GET') {
-        if (me.role !== 'courier') return sendJson(res, 403, { error: 'التطبيق دا للمناديب بس' });
-        const jobs = db.prepare("SELECT * FROM orders WHERE courier_id = ? AND status IN ('accepted','picked_up','on_the_way') ORDER BY created_at ASC").all(me.id);
-        const done = db.prepare("SELECT * FROM orders WHERE courier_id = ? AND status IN ('delivered','failed','returned') ORDER BY updated_at DESC LIMIT 20").all(me.id);
-        let avail = [];
-        if (me.status === 'approved') {
-          const skipped = new Set(db.prepare('SELECT order_id FROM rejected_trips WHERE courier_id = ?').all(me.id).map(r => r.order_id));
-          const types = getAllSettings().shipmentTypes || {};
-          avail = db.prepare("SELECT * FROM orders WHERE status = 'pending' ORDER BY created_at ASC LIMIT 40").all()
-            .filter(o => !skipped.has(o.id))
-            .map(o => courierPreview(o, (types[o.type] && types[o.type].ar) || ''));
-        }
-        return sendJson(res, 200, {
-          courier: {
-            id: me.id,
-            name: me.name,
-            status: me.status,
-            wallet: Number(me.wallet_balance || 0),
-            done: Number(me.completed_count || 0)
-          },
-          jobs: jobs.map(courierJob),
-          done: done.map(courierJob),
-          avail,
-          reasons: FAIL_REASONS
-        });
-      }
-
-      // Courier records why a delivery could not happen. One tap in the app.
-      if (pathname === '/api/courier/outcome' && method === 'POST') {
-        if (me.role !== 'courier') return sendJson(res, 403, { error: 'غير مصرح' });
-        const b = await readJsonBody(req);
-        const orderId = String(b.orderId || '');
-        const reason = String(b.reason || '');
-        if (!FAIL_REASONS.some(r => r[0] === reason)) return sendJson(res, 400, { error: 'السبب غير معروف' });
-        const ord = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
-        if (!ord || ord.courier_id !== me.id) return sendJson(res, 403, { error: 'الشحنة دي مش عليك' });
-        if (!['accepted', 'picked_up', 'on_the_way'].includes(ord.status)) {
-          return sendJson(res, 409, { error: 'الشحنة دي اتقفلت خلاص' });
-        }
-        const ts = nowStamp();
-        db.prepare("UPDATE orders SET status = 'failed', fail_reason = ?, fail_note = ?, failed_at = ?, delivery_address = ?, updated_at = ? WHERE id = ?")
-          .run(reason, String(b.note || '').slice(0, 300), ts, ord.dropoff_address || '', ts, orderId);
-        return sendJson(res, 200, { order: courierJob(db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId)) });
-      }
-
-      // Courier confirms the parcel went back to the office.
-      if (pathname === '/api/courier/returned' && method === 'POST') {
-        if (me.role !== 'courier') return sendJson(res, 403, { error: 'غير مصرح' });
-        const b = await readJsonBody(req);
-        const orderId = String(b.orderId || '');
-        const ord = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
-        if (!ord || ord.courier_id !== me.id) return sendJson(res, 403, { error: 'الشحنة دي مش عليك' });
-        if (ord.status !== 'failed') return sendJson(res, 409, { error: 'الشحنة دي مش متعثرة' });
-        const ts = nowStamp();
-        db.prepare("UPDATE orders SET status = 'returned', returned_at = ?, updated_at = ? WHERE id = ?").run(ts, ts, orderId);
-        return sendJson(res, 200, { order: courierJob(db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId)) });
-      }
-
       // Get Orders (role-scoped)
       if (pathname === '/api/orders' && method === 'GET') {
         let rows = [];
@@ -1353,11 +1190,10 @@ const server = http.createServer(async (req, res) => {
         const id = `TRX-${1001 + count}-${crypto.randomInt(10, 99)}`;
         const ts = nowStamp();
         const payMethod = ['vodafone_cash', 'cash'].includes(b.paymentMethod) ? b.paymentMethod : 'cash';
-        const returnItem = String(b.returnItem || '').trim().slice(0, 300);
 
         db.prepare(`
-          INSERT INTO orders (id, client_id, courier_id, type, pickup_gov, pickup_address, dropoff_gov, dropoff_address, details, weight, notes, receiver_name, receiver_phone, payment_method, transfer_ref, price, commission_pct, commission_amount, courier_share, status, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, distance_km, duration_min, pricing_basis, base_fare, distance_fee, time_fee, heavy_fee, min_adjust, return_item, created_at, updated_at)
-          VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO orders (id, client_id, courier_id, type, pickup_gov, pickup_address, dropoff_gov, dropoff_address, details, weight, notes, receiver_name, receiver_phone, payment_method, transfer_ref, price, commission_pct, commission_amount, courier_share, status, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, distance_km, duration_min, pricing_basis, base_fare, distance_fee, time_fee, heavy_fee, min_adjust, created_at, updated_at)
+          VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           id, me.id, type, pickupGov, String(b.pickupAddress).trim(), dropoffGov, String(b.dropoffAddress).trim(),
           String(b.details).trim(), weight, String(b.notes || '').trim(), String(b.receiverName).trim(), String(b.receiverPhone).trim(),
@@ -1366,7 +1202,7 @@ const server = http.createServer(async (req, res) => {
           pickup.lat, pickup.lng, dropoff.lat, dropoff.lng,
           fare.distanceKm, fare.durationMin, route.basis,
           fare.baseFare, fare.distanceFee, fare.timeFee, fare.heavyFee, fare.minAdjustment,
-          returnItem, ts, ts
+          ts, ts
         );
         return sendJson(res, 201, { order: mapOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(id)) });
       }
@@ -1479,7 +1315,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (action === 'deliver') {
-          if (me.role !== 'courier' || ord.courier_id !== me.id || !['picked_up', 'on_the_way'].includes(ord.status)) {
+          if (me.role !== 'courier' || ord.courier_id !== me.id || ord.status !== 'on_the_way') {
             return sendJson(res, 403, { error: 'لا يمكن تسليم الطلب في هذه المرحلة' });
           }
           const b = await readJsonBody(req);
@@ -1487,7 +1323,7 @@ const server = http.createServer(async (req, res) => {
           if (!savedPhotos.length) return sendJson(res, 400, { error: 'يرجى إرفاق صورة إثبات التسليم' });
 
           const ts = nowStamp();
-          const upd = db.prepare("UPDATE orders SET delivery_photo = ?, delivery_address = ?, status = 'delivered', updated_at = ? WHERE id = ? AND status IN ('picked_up','on_the_way')").run(savedPhotos[0], ord.dropoff_address || '', ts, orderId);
+          const upd = db.prepare("UPDATE orders SET delivery_photo = ?, status = 'delivered', updated_at = ? WHERE id = ? AND status = 'on_the_way'").run(savedPhotos[0], ts, orderId);
           if (upd.changes === 0) return sendJson(res, 409, { error: 'تم تسليم الطلب بالفعل' });
 
           db.prepare(`UPDATE users SET wallet_balance = ROUND(wallet_balance + ?, 2), total_earned = ROUND(total_earned + ?, 2), total_commission_paid = ROUND(total_commission_paid + ?, 2), completed_count = completed_count + 1 WHERE id = ?`)
@@ -1620,13 +1456,10 @@ const server = http.createServer(async (req, res) => {
         if (oAdmMatch && method === 'PUT') {
           const oid = decodeURIComponent(oAdmMatch[1]);
           const b = await readJsonBody(req);
-          const allowed = ['pending', 'accepted', 'picked_up', 'on_the_way', 'delivered', 'cancelled', 'failed', 'returned'];
+          const allowed = ['pending', 'accepted', 'picked_up', 'on_the_way', 'delivered', 'cancelled'];
           if (!allowed.includes(b.status)) return sendJson(res, 400, { error: 'حالة غير صالحة' });
           const cid = b.courierId || null;
           db.prepare('UPDATE orders SET courier_id = ?, status = ?, updated_at = ? WHERE id = ?').run(cid, b.status, nowStamp(), oid);
-          if (b.returnItem !== undefined) {
-            db.prepare('UPDATE orders SET return_item = ? WHERE id = ?').run(String(b.returnItem || '').slice(0, 300), oid);
-          }
           return sendJson(res, 200, { order: mapOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(oid)) });
         }
 
