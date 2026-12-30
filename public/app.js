@@ -42,6 +42,7 @@ const T = {
     brand: 'تراسكو إكسبريس', sub: 'Trasco Express • متصل مباشرة', live: 'متصل مباشر', logout: 'خروج', langBtn: 'EN', cur: 'ج.م',
     login: 'تسجيل الدخول', regClient: 'تسجيل عميل', regCourier: 'تسجيل مندوب',
     pending: 'قيد الانتظار', accepted: 'تم القبول', picked_up: 'تم الاستلام', on_the_way: 'في الطريق', delivered: 'تم التسليم', cancelled: 'ملغي',
+    failed: 'تسليم متعذر', returned: 'مرتجع للمكتب',
     approved: 'معتمد', rejected: 'مرفوض',
     cash: 'الدفع عند الاستلام', vodafone_cash: 'فودافون كاش / محفظة', instapay: 'إنستاباي (InstaPay)',
     stepLabels: ['انتظار', 'قبول', 'استلام', 'في الطريق', 'تسليم'],
@@ -51,6 +52,7 @@ const T = {
     brand: 'Trasco Express', sub: 'تراسكو إكسبريس • Live Backend', live: 'Live', logout: 'Logout', langBtn: 'عربي', cur: 'EGP',
     login: 'Login', regClient: 'Register Client', regCourier: 'Register Courier',
     pending: 'Pending', accepted: 'Accepted', picked_up: 'Picked Up', on_the_way: 'On The Way', delivered: 'Delivered', cancelled: 'Cancelled',
+    failed: 'Delivery Failed', returned: 'Returned',
     approved: 'Approved', rejected: 'Rejected',
     cash: 'Cash on Delivery', vodafone_cash: 'Vodafone Cash / Wallet', instapay: 'InstaPay',
     stepLabels: ['Pending', 'Accepted', 'Picked Up', 'On Way', 'Delivered'],
@@ -576,6 +578,7 @@ function renderClientNewOrderForm() {
 
       <div class="form-group"><label class="form-label">${tr('تفاصيل الشحنة *','Shipment Details *')}</label><input id="no-details" class="form-control" required /></div>
       <div class="form-group"><label class="form-label">${tr('ملاحظات للمندوب','Notes')}</label><textarea id="no-notes" class="form-control"></textarea></div>
+      <div class="form-group"><label class="form-label">${tr('في حاجة مرتجعة من العميل؟ (اختياري)','Anything to collect back from the customer? (optional)')}</label><input id="no-return" class="form-control" placeholder="${tr('مثال: استلام القطعة المرتجعة','e.g. collect the returned item')}" /></div>
       <div id="pay-wrap" class="${newOrderPayMethod==='cash'?'hidden':''}">${renderPayBox()}<div class="form-group mt-2"><label class="form-label">${tr('رقم مرجع التحويل (اختياري)','Transfer Reference')}</label><input id="no-ref" class="form-control" /></div></div>
 
       <div class="card" style="box-shadow:none;border:1px solid var(--border);">
@@ -779,7 +782,8 @@ async function handleCreateOrder(e) {
         paymentMethod: newOrderPayMethod,
         transferRef: (document.getElementById('no-ref')?.value || '').trim(),
         details: document.getElementById('no-details').value.trim(),
-        notes: document.getElementById('no-notes').value.trim()
+        notes: document.getElementById('no-notes').value.trim(),
+        returnItem: (document.getElementById('no-return')?.value || '').trim()
       })
     });
     pickupPoint = null;
@@ -855,7 +859,7 @@ function renderCourierDashboard() {
   const avail = orders.filter(o => o.status === 'pending' && (showRejectedTrips || !rejectedOrderIds.includes(o.id)));
   const rejCount = orders.filter(o => o.status === 'pending' && rejectedOrderIds.includes(o.id)).length;
   const active = orders.filter(o => o.courierId === currentUser.id && ['accepted','picked_up','on_the_way'].includes(o.status));
-  const history = orders.filter(o => o.courierId === currentUser.id && ['delivered','cancelled'].includes(o.status));
+  const history = orders.filter(o => o.courierId === currentUser.id && ['delivered','cancelled','failed','returned'].includes(o.status));
   const comm = Number(settings?.pricing?.platformFlatFee ?? 8);
 
   return `
@@ -929,6 +933,7 @@ function renderCourierActive(active) {
         <div class="route-line"><span class="dot-to"></span><div>${esc(o.dropoffGov)} — ${esc(o.dropoffAddress)}</div></div>
       </div>
       <div class="text-sm"><strong>${tr('المستلم:','Receiver:')}</strong> ${esc(o.receiverName)} (<a href="tel:${esc(o.receiverPhone)}" style="color:var(--teal);font-weight:700;">${esc(o.receiverPhone)}</a>)</div>
+      ${o.returnItem ? `<div class="text-sm" style="color:var(--orange);font-weight:700;">↩ ${tr('المرتجع:','Return:')} ${esc(o.returnItem)}</div>` : ''}
       ${renderProofStrip(o)}
       <div class="flex flex-wrap justify-between items-center gap-2 text-xs text-muted">
         <span>${o.lastLocation ? `📍 ${esc(o.lastLocation.at)}` : tr('لم يُسجَّل موقع بعد','No location recorded yet')}</span>
@@ -1001,7 +1006,7 @@ function renderAdminDashboard() {
   const couriers = adminData.users.filter(u => u.role === 'courier');
   const pendC = couriers.filter(u => u.status === 'pending');
   const deliv = adminData.orders.filter(o => o.status === 'delivered');
-  const active = adminData.orders.filter(o => !['delivered','cancelled'].includes(o.status));
+  const active = adminData.orders.filter(o => !['delivered','cancelled','returned'].includes(o.status));
   const vol = deliv.reduce((a,b) => a + b.price, 0);
   const earn = adminData.transactions.reduce((a,b) => a + b.platformFee, 0);
 
@@ -1084,7 +1089,7 @@ function renderAdmOrders() {
   const list = adminData.orders.filter(o => (adminOrderFilter==='all'||o.status===adminOrderFilter) && (!q || `${o.id} ${o.receiverName} ${o.pickupGov} ${o.dropoffGov}`.toLowerCase().includes(q)));
   return `<div class="card">
     <div class="filter-row"><input class="form-control" style="max-width:260px;" placeholder="${tr('بحث...','Search...')}" value="${esc(adminOrderSearch)}" oninput="adminOrderSearch=this.value;render();" />
-      <select class="form-control" style="max-width:180px;" onchange="adminOrderFilter=this.value;render();"><option value="all">${tr('كل الحالات','All')}</option>${['pending','accepted','picked_up','on_the_way','delivered','cancelled'].map(s=>`<option value="${s}" ${adminOrderFilter===s?'selected':''}>${t(s)}</option>`).join('')}</select>
+      <select class="form-control" style="max-width:180px;" onchange="adminOrderFilter=this.value;render();"><option value="all">${tr('كل الحالات','All')}</option>${['pending','accepted','picked_up','on_the_way','delivered','cancelled','failed','returned'].map(s=>`<option value="${s}" ${adminOrderFilter===s?'selected':''}>${t(s)}</option>`).join('')}</select>
     </div>
     <div class="table-wrap"><table><thead><tr><th>${tr('الكود','ID')}</th><th>${tr('المسار','Route')}</th><th>${tr('العميل / المندوب','Client / Courier')}</th><th>${tr('السعر / العمولة','Price / Fee')}</th><th>${tr('الحالة','Status')}</th><th>${tr('عرض','View')}</th></tr></thead><tbody>
       ${list.map(o=>`<tr><td class="fw-800" dir="ltr">${esc(o.id)}</td><td>${getTypeInfo(o.type).icon} ${esc(o.pickupGov)} → ${esc(o.dropoffGov)}</td><td class="text-xs">${esc(o.clientName)} / ${esc(o.courierName||'—')}</td><td><strong>${fmtMoney(o.price)}</strong><div class="text-xs" style="color:var(--lime);">${fmtMoney(o.commissionAmount)} (${o.commissionPct}%)</div></td><td><span class="badge badge-${o.status}">${t(o.status)}</span></td><td><button class="btn btn-outline btn-sm" onclick="openOrdModal('${esc(o.id)}')">${tr('عرض','View')}</button></td></tr>`).join('')}
@@ -1101,14 +1106,19 @@ function openOrdModal(oid) {
       <div class="mt-2">${renderProofStrip(o)||`<div class="text-xs text-muted">${tr('لا توجد صور إثبات بعد.','No proofs yet.')}</div>`}</div>
       <div class="form-grid cols-2 mt-3">
         <div class="form-group"><label class="form-label">${tr('تعيين مندوب','Assign Courier')}</label><select id="ao-c" class="form-control"><option value="">—</option>${appC.map(c=>`<option value="${esc(c.id)}" ${o.courierId===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
-        <div class="form-group"><label class="form-label">${tr('الحالة','Status')}</label><select id="ao-s" class="form-control">${['pending','accepted','picked_up','on_the_way','delivered','cancelled'].map(s=>`<option value="${s}" ${o.status===s?'selected':''}>${t(s)}</option>`).join('')}</select></div>
+        <div class="form-group"><label class="form-label">${tr('الحالة','Status')}</label><select id="ao-s" class="form-control">${['pending','accepted','picked_up','on_the_way','delivered','cancelled','failed','returned'].map(s=>`<option value="${s}" ${o.status===s?'selected':''}>${t(s)}</option>`).join('')}</select></div>
+      </div>
+      <div class="form-grid cols-2 mt-3">
+        <div class="form-group"><label class="form-label">${tr('المرتجع المطلوب من العميل','Item to collect back')}</label><input id="ao-r" class="form-control" value="${esc(o.returnItem||'')}" placeholder="${tr('سيبه فاضي لو مفيش','leave empty if none')}" /></div>
+        <div class="form-group"><label class="form-label">${tr('سبب التعذر','Failure reason')}</label><input class="form-control" value="${esc(o.failReason||'')}" disabled /></div>
+        <div class="form-group"><label class="form-label">${tr('مكان التسليم المسجل (عنوان الشحنة)','Recorded delivery place (the shipment address)')}</label><input class="form-control" value="${esc(o.deliveryAddress||o.dropoffAddress||'')}" disabled /></div>
       </div>`,
     footerHtml: `<button class="btn btn-outline" onclick="closeModal()">${tr('إغلاق','Close')}</button><button class="btn btn-primary" onclick="saveAdmOrd('${esc(o.id)}')">${tr('حفظ','Save')}</button>`
   });
 }
 async function saveAdmOrd(oid) {
   try {
-    await api(`/api/admin/orders/${encodeURIComponent(oid)}`, { method: 'PUT', body: JSON.stringify({ courierId: document.getElementById('ao-c').value || null, status: document.getElementById('ao-s').value }) });
+    await api(`/api/admin/orders/${encodeURIComponent(oid)}`, { method: 'PUT', body: JSON.stringify({ courierId: document.getElementById('ao-c').value || null, status: document.getElementById('ao-s').value, returnItem: document.getElementById('ao-r')?.value || '' }) });
     closeModal(); await refreshData(); showToast(tr('تم تحديث الطلب','Updated'),'success');
   } catch (err) { showToast(err.message,'error'); }
 }
